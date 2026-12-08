@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# crun FILE.c [more.c ...] [-- ARGS...]: compile strict C99 with AddressSanitizer + UBSan, run it in the
+# sandbox (no network, 10 s), print program output (capped) and a clear PASS/FAIL line.
+set -uo pipefail
+srcs=(); args=()
+while [[ $# -gt 0 ]]; do [[ $1 == -- ]] && { shift; args=("$@"); break; }; srcs+=("$1"); shift; done
+[[ ${#srcs[@]} -ge 1 ]] || { sed -n '2,3p' "$0"; exit 2; }
+W=$(mktemp -d "${TMPDIR:-/tmp}/crun.XXXXXX"); trap 'rm -rf "$W"' EXIT
+out=$(gcc -std=c99 -g -O1 -Wall -Wextra -Wpedantic -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+      -fno-omit-frame-pointer -fdiagnostics-color=never -fno-diagnostics-show-caret -o "$W/prog" "${srcs[@]}" -lm 2>&1)
+if [[ ! -x "$W/prog" ]]; then echo "FAIL: compile error"; echo "$out" | head -30; exit 1; fi
+[[ -n "$out" ]] && { echo "compiler warnings:"; echo "$out" | head -15; }
+export ASAN_OPTIONS="detect_leaks=0:abort_on_error=0:halt_on_error=1:allocator_may_return_null=1:hard_rss_limit_mb=1024"
+export UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1"
+res=$("$(dirname "$0")/sandbox" -t 10 -m 0 "$W" "$W/prog" "${args[@]}" 2>&1); rc=$?
+res=$(grep -vE '^\s+#[0-9]+ 0x[0-9a-f]+ .*(libc\.so|__libc_start|in _start \(|libasan|libubsan)' <<<"$res")
+echo "$res" | head -60; n=$(wc -l <<<"$res"); [[ $n -gt 60 ]] && echo "... ($n lines total, output truncated)"
+if grep -qE "runtime error:|AddressSanitizer|UndefinedBehaviorSanitizer" <<<"$res"; then
+  echo "FAIL: undefined behaviour / memory error detected (see the sanitizer report above)"; exit 1
+elif [[ $rc -eq 124 || $rc -eq 137 ]]; then echo "FAIL: timed out after 10 s (infinite loop?)"; exit 1
+else echo "RAN: exit code $rc"; exit 0; fi

@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""kb: ranked search over the book library, ESP-IDF v6.1 docs and the cartridge reference cards.
+
+  kb search "words or IDENTIFIER" [--mod MODULE] [--book TITLE] [-n 8]   best pages first, with citations
+                                 (--mod only ranks that module's sources higher; it never hides a source)
+  kb page TITLE PAGE [COUNT] [--from N]   read a page (PDF page numbers); long pages continue with --from
+  kb books [--mod MODULE]        list indexed sources and their module tags
+  kb build                       (re)index new or changed sources
+
+MODULE: c99, embedded, asm-x86, asm-riscv, asm-xtensa, electronics, math.  Cards (verified notes) rank first.
+Tips: put exact identifiers/phrases in quotes inside the query: kb search '"GPIO_FUNCx_OUT_SEL" output enable'
+"""
+import glob, os, re, sqlite3, sys, time
+
+HOME = os.path.expanduser("~")
+TXT = os.path.join(HOME, ".local/share/llm-models/books-text")
+IDFDOCS = os.path.join(HOME, ".espressif/v6.1/esp-idf/docs/en")
+CARDS = os.path.join(HOME, ".local/share/cartridges")
+DB = os.path.join(HOME, ".local/share/cartridges/kb/kb.sqlite")
+
+# title regex -> modules (a source can serve several)
+TAGS = [
+    (r"C Programming Language|practical c|C99 Standard|Making Embedded|Mastering-the-FreeRTOS|Linux System Programming|Expert C|Pointers on C", "c99"),
+    (r"esp32|esp-idf|ESP-IDF|freenove|FreeRTOS|Making Embedded", "embedded"),
+    (r"Intel\(r\) 64|System V AMD64|Professional assembly|Practical Binary|Hacking_ the art|Linux_Syscall|Practical Malware", "asm-x86"),
+    (r"RISC-V", "asm-riscv"),
+    (r"Xtensa|esp32 technical reference", "asm-xtensa"),
+    (r"Practical Electronics|Electronica de Potencia|Lessons in Electric|ngspice|esp32-wroom|datasheet", "electronics"),
+    (r"Calculus|Precalculus|Algebra|Trigonometr|Discrete Math|Linear Algebra|Mathematics for Computer|Probability|Book of Proof|Abstract Algebra|Real Analysis|Algorithms", "math"),
+]
+STOP = set("a an and are as at be by for from how i in is it of on or that the this to was what when where which with why do does can you your my me we".split())
+
+def tags_for(title):
+    t = {m for rx, m in TAGS if re.search(rx, title, re.I)}
+    return ",".join(sorted(t))
+
+def connect():
+    os.makedirs(os.path.dirname(DB), exist_ok=True)
+    c = sqlite3.connect(DB)
+    c.executescript("""
+      CREATE TABLE IF NOT EXISTS src(id INTEGER PRIMARY KEY, title TEXT UNIQUE, kind TEXT, path TEXT, mtime REAL, tags TEXT);
+      CREATE VIRTUAL TABLE IF NOT EXISTS pages USING fts5(text, src UNINDEXED, page UNINDEXED, loc UNINDEXED,
+                                                          tokenize='porter unicode61');
+    """)
+    return c
+
+def rst_sections(path):
+    """Split an .rst file into (heading, text) sections."""
+    lines = open(path, errors="ignore").read().splitlines()
+    secs, title, buf = [], os.path.basename(path), []
+    for i, line in enumerate(lines):
+        if i + 1 < len(lines) and re.fullmatch(r"([=\-~^*#+])\1{2,}", lines[i + 1].strip()) and line.strip() and len(lines[i + 1].strip()) >= len(line.strip()) - 2:
+            if buf: secs.append((title, "\n".join(buf)))
+            title, buf = line.strip(), []
+            continue
+        if re.fullmatch(r"([=\-~^*#+])\1{2,}", line.strip()): continue
+        buf.append(line)
+    if buf: secs.append((title, "\n".join(buf)))
+    return secs
+
+def sources():
+    out = []
+    for f in sorted(glob.glob(os.path.join(TXT, "*.txt"))):
+        out.append((os.path.basename(f)[:-4], "book", f))
+    for f in sorted(glob.glob(os.path.join(IDFDOCS, "**", "*.rst"), recursive=True)):
+        rel = os.path.relpath(f, IDFDOCS)
+        if rel.split(os.sep)[0] in ("api-reference", "api-guides", "hw-reference", "get-started", "security"):
+            out.append(("ESP-IDF v6.1 docs: " + rel[:-4], "idf", f))
+    for f in sorted(glob.glob(os.path.join(CARDS, "*", "cards", "*.md"))):
+        mod = f.split(os.sep)[-3]
+        out.append((f"card:{mod}/{os.path.basename(f)[:-3]}", "card", f))
+    for f in sorted(glob.glob(os.path.join(CARDS, "*", "casebook", "*.md"))):    # verified past solutions
+        mod = f.split(os.sep)[-3]
+        out.append((f"case:{mod}/{os.path.basename(f)[:-3]}", "case", f))
+    return out
+
+def build(quiet=False):
+    c = connect(); t0 = time.time(); n_new = 0
+    have = {r[0]: (r[1], r[2]) for r in c.execute("SELECT title, mtime, id FROM src")}
+    seen = set()
+    for title, kind, path in sources():
+        seen.add(title)
+        mt = os.path.getmtime(path)
+        if title in have and abs(have[title][0] - mt) < 1: continue
+        if title in have:
+            c.execute("DELETE FROM pages WHERE src=?", (have[title][1],)); c.execute("DELETE FROM src WHERE id=?", (have[title][1],))
+        if kind in ("card", "case"):
+            tags = title.split(":")[1].split("/")[0]
+        elif kind == "idf":
+            tags = "embedded,c99" + (",electronics" if "/hw-reference/" in path else "")
+        else:
+            tags = tags_for(title)
+        cur = c.execute("INSERT INTO src(title, kind, path, mtime, tags) VALUES(?,?,?,?,?)", (title, kind, path, mt, tags))
+        sid = cur.lastrowid
+        if kind == "book":
+            for i, pg in enumerate(open(path, errors="ignore").read().split("\f"), 1):
+                if pg.strip(): c.execute("INSERT INTO pages(text, src, page, loc) VALUES(?,?,?,?)", (pg, sid, i, ""))
+        elif kind == "idf":
+            for i, (h, body) in enumerate(rst_sections(path), 1):
+                if body.strip(): c.execute("INSERT INTO pages(text, src, page, loc) VALUES(?,?,?,?)", (h + "\n" + body, sid, i, h))
+        else:
+            parts = re.split(r"(?m)^(?=## )", open(path, errors="ignore").read())
+            for i, part in enumerate(parts, 1):
+                if part.strip(): c.execute("INSERT INTO pages(text, src, page, loc) VALUES(?,?,?,?)", (part, sid, i, part.splitlines()[0][:80]))
+        n_new += 1
+    for title, (mt, sid) in have.items():
+        if title not in seen:
+            c.execute("DELETE FROM pages WHERE src=?", (sid,)); c.execute("DELETE FROM src WHERE id=?", (sid,))
+    c.commit()
+    if not quiet:
+        total = c.execute("SELECT count(*) FROM src").fetchone()[0]
+        print(f"kb: {n_new} sources (re)indexed, {total} total, {time.time() - t0:.0f} s -> {DB}")
+    return c
+
+def fts_query(q):
+    """Quoted phrases and identifiers become phrase queries; other words are OR'ed (BM25 ranks overlap)."""
+    parts = []
+    for ph in re.findall(r'"([^"]+)"', q):
+        parts.append('"' + " ".join(re.findall(r"\w+", ph)) + '"')
+    rest = re.sub(r'"[^"]+"', " ", q)
+    for tok in re.findall(r"[\w.+#-]+", rest):
+        if re.search(r"[_A-Z].*[_A-Z0-9]|\w_\w", tok) and "_" in tok:         # identifier -> phrase
+            parts.append('"' + " ".join(re.findall(r"[A-Za-z0-9]+", tok)) + '"')
+        else:
+            for w in re.findall(r"[A-Za-z0-9]+", tok):
+                if w.lower() not in STOP and len(w) > 1: parts.append(f'"{w}"')
+    return " OR ".join(dict.fromkeys(parts))
+
+def search(q, mod=None, book=None, n=8):
+    c = connect()
+    if c.execute("SELECT count(*) FROM src").fetchone()[0] == 0: c = build(quiet=True)
+    fq = fts_query(q)
+    if not fq: print("empty query"); return
+    sql = ("SELECT s.title, s.kind, p.page, p.loc, snippet(pages, 0, '[', ']', ' ... ', 18), bm25(pages) AS r, s.tags "
+           "FROM pages p JOIN src s ON s.id = p.src WHERE pages MATCH ?")
+    args = [fq]
+    if book and not c.execute("SELECT 1 FROM src WHERE title LIKE ? LIMIT 1", (f"%{book}%",)).fetchone():
+        print(f"(no source title contains {book!r}; searching the whole library)"); book = None
+    if book:
+        sql += " AND s.title LIKE ?"; args.append(f"%{book}%")
+    sql += " ORDER BY r LIMIT 200"
+    rows = c.execute(sql, args).fetchall()
+    if not rows and '"' in fq and " " in fq:
+        # an exact identifier/phrase found nothing (e.g. GPIO_FUNC5_... is written GPIO_FUNCn_... in the TRM):
+        # retry with the individual words, letting BM25 rank pages that contain most of them
+        words = [w for w in re.findall(r"[A-Za-z]+|\d+", q) if w.lower() not in STOP and len(w) > 1]
+        words = [re.sub(r"\d+$", "", w) or w for w in words]
+        if words:
+            args[0] = " OR ".join(dict.fromkeys(f'"{w}"' for w in words))
+            rows = c.execute(sql, args).fetchall()
+            if rows: print("(no exact match; showing pages with the most matching words)")
+    if not rows:
+        print(f"no hits for {q!r}" + (f" in titles containing {book!r}" if book else "") + ". Try fewer or different words."); return
+    # cards first (boost), the --mod module's sources next (boost, never a filter), then at most 3 hits per
+    # source so one big book can't crowd out the rest
+    modf = lambda tags: 1.5 if mod and mod in (tags or "").split(",") else 1.0
+    rows.sort(key=lambda r: r[5] * {"card": 3.0, "case": 1.5}.get(r[1], 1.0) * modf(r[6]))   # bm25 is negative: bigger factor ranks higher
+    per, shown = {}, 0
+    for title, kind, page, loc, snip, r, _tags in rows:
+        if per.get(title, 0) >= 3: continue
+        per[title] = per.get(title, 0) + 1
+        where = f"PDF p.{page}" if kind == "book" else (f"section '{loc}'" if kind == "idf" else f"part {page}")
+        snip = re.sub(r"\s+", " ", snip).strip()
+        print(f"{title[:60]} | {where} | {snip[:230]}")
+        shown += 1
+        if shown >= n: break
+    print("(read a hit: kb page '<title words>' <page>)")
+
+def page(title, p, count=1, start=0):
+    c = connect()
+    row = c.execute("SELECT id, title, kind FROM src WHERE title LIKE ? ORDER BY length(title) LIMIT 1", (f"%{title}%",)).fetchone()
+    if not row: print(f"no source matches {title!r} (kb books lists them)"); return
+    sid, t, kind = row
+    out = []
+    for pg in range(p, p + count):
+        r = c.execute("SELECT text FROM pages WHERE src=? AND page=?", (sid, pg)).fetchone()
+        if r: out.append(f"--- {t} {'PDF p.' if kind == 'book' else 'part '}{pg} ---\n" + re.sub(r"[ \t]{3,}", "  ", r[0]))
+    txt = "\n".join(out) or f"page {p} not found in {t}"
+    # long pages (EPUB chapters, dense manual pages) continue instead of being cut off
+    part = txt[start:start + 6000]
+    if start: part = f"...[continued from character {start}]\n" + part
+    if len(txt) > start + 6000:
+        part += f"\n...[page continues: {len(txt) - start - 6000} more characters; read on with kb page '{title}' {p} {count} --from {start + 6000}]"
+    print(part)
+
+def books(mod=None):
+    c = connect()
+    for title, kind, tags in c.execute("SELECT title, kind, tags FROM src ORDER BY kind, title"):
+        if mod and mod not in (tags or "").split(","): continue
+        if kind == "idf" and not mod: continue
+        print(f"{kind:4s} [{tags}] {title}")
+    n_idf = c.execute("SELECT count(*) FROM src WHERE kind='idf'").fetchone()[0]
+    if not mod: print(f"idf  [embedded,c99] ESP-IDF v6.1 docs: {n_idf} documents (always searched)")
+
+def main(a):
+    if not a or a[0] in ("-h", "--help"): print(__doc__); return
+    opt = lambda k, d=None: (a[a.index(k) + 1] if k in a else d)
+    if a[0] == "build": build()
+    elif a[0] == "search" and len(a) > 1:
+        q = " ".join(x for i, x in enumerate(a[1:], 1) if not x.startswith("-") and a[i - 1] not in ("--mod", "--book", "-n"))
+        search(q, opt("--mod"), opt("--book"), int(opt("-n", 8)))
+    elif a[0] == "page" and len(a) >= 3:
+        frm = int(opt("--from", 0))
+        rest = [x for i, x in enumerate(a) if x != "--from" and (i == 0 or a[i - 1] != "--from")]
+        page(rest[1], int(rest[2]), int(rest[3]) if len(rest) > 3 else 1, frm)
+    elif a[0] == "books": books(opt("--mod"))
+    else: print(__doc__)
+
+main(sys.argv[1:])

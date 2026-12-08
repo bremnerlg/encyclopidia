@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Build/refresh plain-text copies of the books for grep-based lookup by Pi.
+# PDFs keep page breaks as form feeds (\f) so book-search can report page numbers.
+set -uo pipefail
+SRC="$HOME/Documents/shared/Notes/Books"
+OUT="$HOME/.local/share/llm-models/books-text"
+mkdir -p "$OUT"
+trap 'find "$OUT" -maxdepth 1 -name "*.tmp" -delete' EXIT
+find "$SRC/Pdfs" -type f -iname '*.pdf' -print0 | while IFS= read -r -d '' f; do
+  t="$OUT/$(basename "${f%.*}").txt"
+  [[ -s "$t" && "$t" -nt "$f" ]] && continue
+  timeout 300 pdftotext -layout "$f" "$t.tmp" 2>/dev/null && mv -f "$t.tmp" "$t" || rm -f "$t.tmp"
+done
+find "$SRC/Epubs" -type f -iname '*.epub' -print0 | while IFS= read -r -d '' f; do
+  t="$OUT/$(basename "${f%.*}").txt"
+  [[ -s "$t" && "$t" -nt "$f" ]] && continue
+  python3 -I - "$f" "$t" <<'PY'
+import sys, zipfile, re, html
+src, dst = sys.argv[1], sys.argv[2]
+try:
+    z = zipfile.ZipFile(src)
+    parts = sorted(n for n in z.namelist() if n.lower().endswith(('.xhtml', '.html', '.htm')))
+    out = []
+    for n in parts:
+        s = z.read(n).decode('utf-8', 'ignore')
+        s = re.sub(r'(?is)<(script|style).*?</\1>', '', s)
+        s = re.sub(r'(?i)<br\s*/?>|</(p|div|h\d|li|tr)>', '\n', s)
+        s = html.unescape(re.sub(r'<[^>]+>', '', s))
+        out.append(re.sub(r'\n\s*\n+', '\n\n', s))
+    open(dst + '.tmp', 'w').write('\f'.join(out))  # one "page" per chapter file
+    import os; os.replace(dst + '.tmp', dst)
+except Exception as e:
+    print(f"skip {src}: {e}", file=sys.stderr)
+PY
+done
+echo "indexed $(ls "$OUT" | wc -l) books in $OUT"

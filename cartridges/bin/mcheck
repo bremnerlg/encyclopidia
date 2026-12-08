@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# mcheck 'ANSWER' 'EXPECTED' [--tol 1e-9]: are two maths answers equal? Handles numbers, expressions
+# (x^2, sqrt, exp, sin, pi, e, ...), equations (both sides), and sets/lists like {1, 2} or [1, 2].
+# Symbolic simplification first, then 30 random numeric points. Prints EQUAL / NOT EQUAL / UNSURE.
+exec "$HOME/.local/share/cartridges/venv/bin/python" -I "$(dirname "$0")/_mcheck.py" "$@"

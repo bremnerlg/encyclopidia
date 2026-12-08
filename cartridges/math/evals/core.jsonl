@@ -1,0 +1,16 @@
+{"id":"m-powmod","quick":true,"prompt":"Compute 17^5 mod 23. End with: ANSWER: <number>","check":{"type":"math","expected":"21"}}
+{"id":"m-quadratic","quick":false,"prompt":"Solve 2x^2 - 3x - 5 = 0 over the reals. End with: ANSWER: {<solutions separated by commas>}","check":{"type":"math","expected":"{-1, 5/2}"}}
+{"id":"m-int-xex","quick":true,"prompt":"Evaluate the integral of x*e^x from 0 to 1. End with: ANSWER: <exact value>","check":{"type":"math","expected":"1"}}
+{"id":"m-limit","quick":false,"prompt":"Compute the limit as x -> 0 of (1 - cos x)/x^2. End with: ANSWER: <exact value>","check":{"type":"math","expected":"1/2"}}
+{"id":"m-telescoping","quick":false,"prompt":"Evaluate the infinite sum over n >= 1 of 1/(n(n+1)). End with: ANSWER: <exact value>","check":{"type":"math","expected":"1"}}
+{"id":"m-det","quick":true,"prompt":"Compute the determinant of the matrix [[2,1,0],[1,3,1],[0,1,4]]. End with: ANSWER: <number>","check":{"type":"math","expected":"18"}}
+{"id":"m-eig","quick":false,"prompt":"Find the eigenvalues of the matrix [[2,1],[1,2]]. End with: ANSWER: {<eigenvalues separated by commas>}","check":{"type":"math","expected":"{1, 3}"}}
+{"id":"m-hands","quick":false,"prompt":"How many different 5-card hands can be dealt from a standard 52-card deck? End with: ANSWER: <number>","check":{"type":"math","expected":"2598960"}}
+{"id":"m-recurrence","quick":true,"prompt":"The sequence a_n satisfies a_n = 3 a_{n-1} - 2 a_{n-2} with a_0 = 0 and a_1 = 1. What is a_10? End with: ANSWER: <number>","check":{"type":"math","expected":"1023"}}
+{"id":"m-ode","quick":false,"prompt":"Solve y' = 2y with y(0) = 3 and give y(1) exactly. End with: ANSWER: <exact value>","check":{"type":"math","expected":"3*exp(2)"}}
+{"id":"m-dice","quick":false,"prompt":"Two fair six-sided dice are rolled. What is the probability that the sum is 7? End with: ANSWER: <exact fraction>","check":{"type":"math","expected":"1/6"}}
+{"id":"m-derange","quick":false,"prompt":"How many derangements (permutations with no fixed points) of 5 elements are there? End with: ANSWER: <number>","check":{"type":"math","expected":"44"}}
+{"id":"m-gauss","quick":true,"prompt":"Evaluate the integral of e^(-x^2) over the whole real line. End with: ANSWER: <exact value>","check":{"type":"math","expected":"sqrt(pi)"}}
+{"id":"m-laplace","quick":false,"prompt":"What is the Laplace transform of t*e^(-2t)? End with: ANSWER: <expression in s>","check":{"type":"math","expected":"1/(s+2)^2"}}
+{"id":"m-order","quick":false,"prompt":"What is the order of 3 in the multiplicative group of integers modulo 14? End with: ANSWER: <number>","check":{"type":"math","expected":"6"}}
+{"id":"m-k5","quick":false,"prompt":"How many spanning trees does the complete graph K5 have? End with: ANSWER: <number>","check":{"type":"math","expected":"125"}}

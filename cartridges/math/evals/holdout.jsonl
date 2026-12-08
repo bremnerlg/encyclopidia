@@ -1,0 +1,7 @@
+{"id":"h-m-sin2","quick":true,"prompt":"Evaluate the integral of sin^2(x) from 0 to pi. End with: ANSWER: <exact value>","check":{"type":"math","expected":"pi/2"}}
+{"id":"h-m-multiset","quick":true,"prompt":"In how many ways can 4 items be chosen from 10 kinds when repetition is allowed and order does not matter? End with: ANSWER: <number>","check":{"type":"math","expected":"715"}}
+{"id":"h-m-rec-double","quick":true,"prompt":"The sequence a_n = 4 a_{n-1} - 4 a_{n-2} has a_0 = 1 and a_1 = 4. What is a_5? End with: ANSWER: <number>","check":{"type":"math","expected":"192"}}
+{"id":"h-m-det3","quick":true,"prompt":"Compute the determinant of [[1,2,3],[4,5,6],[7,8,10]]. End with: ANSWER: <number>","check":{"type":"math","expected":"-3"}}
+{"id":"h-m-lim-e3","quick":true,"prompt":"Compute the limit as x -> infinity of (1 + 3/x)^x. End with: ANSWER: <exact value>","check":{"type":"math","expected":"exp(3)"}}
+{"id":"h-m-phi","quick":true,"prompt":"Compute Euler's totient phi(1000). End with: ANSWER: <number>","check":{"type":"math","expected":"400"}}
+{"id":"h-m-six","quick":true,"prompt":"A fair die is rolled 4 times. What is the probability of at least one six? End with: ANSWER: <exact fraction>","check":{"type":"math","expected":"671/1296"}}

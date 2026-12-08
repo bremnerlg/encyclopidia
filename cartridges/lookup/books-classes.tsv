@@ -1,0 +1,12 @@
+# Source class of each book: first matching rule wins (case-insensitive regular expression on the file name).
+# Evidence for facts: standard, textbook, reference, language, history. Only on request or when the question is about
+# them: religious, opinion, fiction, music. Edit freely, then run: lookup-build books
+standard	C99 Standard|AUTOSAR|Intel\(r\) 64|RISC-V (Instruction Set|ELF|Assembly Programmer)|System V AMD64|^xtensa|Xtensa ISA|esp32 technical|esp32-wroom|datasheet|ESP-IDF|esp-idf|Joint Strike Fighter|Linux_Syscall
+reference	ngspice User Manual|Engineers Practical Databook|Software Engineering Body|Notes for Professionals|Pocket (Reference|Guide)|ReferenceSheet|cheatsheet|BarCharts|Quickstudy|^gdb|^elisp|Definitive Reference|Python Tutorial|Linux From Scratch
+religious	WATCHTOWER|Watch Tower|Watchtower|New World Translation|Nuevo Mundo|^nwt|^bi12|^mwb|^w_S|^w2\d|^wcg|^es2\d|Perspicacia|asamblea regional|Life and Ministry|Christian Congregation
+fiction	H\. G\. Wells|James Bond|Bachman|Denkw|Daniel Defoe
+history	Historia|history of Russia|The-Worldly
+opinion	Mein Kampf|Rich Dad|Art of the Deal|Sovereign Individual|Unlimited Wealth|Pro-sumer|Disease to Please|E-Myth|trading-for|^investing|emotional-intelligence|Deep Work|Hyperfocus|Organized Mind|Customer Success
+music	Beatles|Piano
+language	Spanish|German|Deutsch|DEUTSCH|French|Portuguese|Russian course|Vox Super|lurh rojo
+textbook	.

@@ -1,0 +1,20 @@
+# large or personal data: never commit
+*.gguf
+*.zim
+*.xapian
+**/venv/
+**/kb/
+**/evalruns/
+**/casebook/
+**/__pycache__/
+**/build/
+pi-agent/auth.json
+pi-agent/sessions/
+pi-agent/models-store.json
+books-text/
+cartridges/lookup/bin/lookupd
+cartridges/lookup/bin/lkbuild
+cartridges/lookup/bin/lkdump
+cartridges/lookup/bin/lkbooks
+# generated logs (machine-specific paths)
+*.log

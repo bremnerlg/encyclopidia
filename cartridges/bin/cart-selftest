@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# cart-selftest: every verifier must accept known-good samples and reject known-bad ones.
+# Prints one line per check (PASS / FAIL / SKIP) and exits non-zero if any check fails.
+set -uo pipefail
+B=$(dirname "$(readlink -f "$0")"); S=$B/../selftest; cd "$S" || exit 2
+export PATH="$B:$HOME/.local/bin:$PATH"
+pass=0; fail=0; skip=0
+chk() {  # chk "name" expected_exit_class(ok|bad) "grep pattern or -" cmd...
+  local name=$1 want=$2 pat=$3; shift 3
+  local out rc; out=$("$@" 2>&1); rc=$?
+  local good=1
+  [[ $want == ok && $rc -ne 0 ]] && good=0
+  [[ $want == bad && $rc -eq 0 ]] && good=0
+  [[ $pat != - ]] && ! grep -qE -- "$pat" <<<"$out" && good=0
+  if [[ $good == 1 ]]; then printf "PASS  %s\n" "$name"; pass=$((pass+1))
+  else printf "FAIL  %s (exit %s)\n" "$name" "$rc"; tail -4 <<<"$out" | sed 's/^/        /'; fail=$((fail+1)); fi
+}
+skp() { printf "SKIP  %s (%s)\n" "$1" "$2"; skip=$((skip+1)); }
+
+chk "ccheck host C99 good"            ok  "^OK"                  ccheck host_ok.c
+chk "ccheck host C99 bad"             bad "unknown type name"    ccheck host_bad.c
+chk "ccheck ESP-IDF good"             ok  "ESP-IDF"              ccheck idf_ok.c
+chk "ccheck ESP-IDF bad call"         bad "too few arguments"    ccheck idf_bad.c
+chk "ccheck C11-only feature flagged" bad "ISO C99"              ccheck idf_c11.c
+chk "crun runs good C"                ok  "sum=5"                crun ok.c
+chk "crun catches signed overflow"    bad "signed integer overflow" crun ub.c
+chk "crun catches heap overflow"      bad "FAIL: undefined"      crun oob.c
+chk "crun stops infinite loop"        bad "timed out"            crun loop.c
+chk "pyrun sympy"                     ok  "pi/2"                 pyrun t.py
+chk "mcheck equal (trig identity)"    ok  "^EQUAL"               mcheck '2*sin(x)*cos(x)' 'sin(2x)'
+chk "mcheck equal (sets)"             ok  "^EQUAL"               mcheck '{1,2,3}' '{3,1,2}'
+chk "mcheck not equal"                bad "NOT EQUAL"            mcheck '1/3' '0.33'
+chk "ecalc LED resistor"              ok  "150 ohm"              ecalc led 5 2.0 20mA
+chk "ecalc RC cutoff"                 ok  "159.2 Hz"             ecalc rc 10k 100n
+chk "esp-reg real register"           ok  "0x3FF44020"           esp-reg GPIO_ENABLE_REG
+chk "esp-reg invented register"       bad "does not exist"       esp-reg GPIO_IN_DIR
+chk "asm x86-64 AT&T good"            ok  "^PASS"                asm-run x86-64 add3_att.S test_add3.c
+chk "asm x86-64 Intel good"           ok  "^PASS"                asm-run x86-64 add3_intel.S test_add3.c
+chk "asm x86-64 wrong result"         bad "WRONG"                asm-run x86-64 add3_wrong.S test_add3.c
+chk "asm x86-64 _start program"       ok  "hello"                asm-run x86-64 hello.S
+chk "asm xtensa invalid opcode"       bad "unknown opcode"       asm-run xtensa bad_insn_xtensa.S --check
+chk "asm xtensa good (ESP32 QEMU)"    ok  "^PASS"                asm-run xtensa add3_xtensa.S test_add3.c
+chk "asm xtensa crash located"        bad "LoadProhibited.*|user_func.S:" asm-run xtensa crash_xtensa.S test_add3.c
+chk "asm rv32 good (ESP32-C3 QEMU)"   ok  "^PASS"                asm-run rv32 add3_rv32.S test_add3.c
+chk "C on emulated ESP32"             ok  "^PASS"                verify --target esp32 bits_esp32.c
+chk "verify detects ISA (xtensa)"     ok  "ISA detected: xtensa" verify add3_xtensa.S
+if command -v riscv64-linux-gnu-gcc >/dev/null && command -v qemu-riscv64 >/dev/null; then
+  chk "asm rv64 good (qemu-riscv64)"  ok  "^PASS"                asm-run rv64 add3_rv32.S test_add3.c
+else skp "asm rv64" "needs gcc-riscv64-linux-gnu + qemu-user"; fi
+if command -v ngspice >/dev/null; then
+  chk "spice divider .op"             ok  "3\.83"                spice div.cir
+  chk "spice RC cutoff .meas"         ok  "fc *= *1\.59"         spice rc.cir
+else skp "spice" "needs ngspice"; fi
+if command -v nasm >/dev/null; then
+  printf 'section .text\nglobal add3\nadd3:\n    lea eax, [rdi+rsi]\n    add eax, edx\n    ret\n' > /tmp/add3_nasm.$$.asm
+  chk "asm x86-64 NASM good"          ok  "^PASS"                asm-run x86-64 /tmp/add3_nasm.$$.asm test_add3.c
+  rm -f /tmp/add3_nasm.$$.asm
+else skp "asm NASM" "needs nasm"; fi
+echo "----"; echo "selftest: $pass passed, $fail failed, $skip skipped"
+[[ $fail -eq 0 ]]

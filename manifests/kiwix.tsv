@@ -1,0 +1,8 @@
+# key	dir_url	prefix	label	default
+wp	https://download.kiwix.org/zim/wikipedia/	wikipedia_en_all_maxi	Wikipedia (English, full with images, ~110 GB)	off
+wpn	https://download.kiwix.org/zim/wikipedia/	wikipedia_en_all_nopic	Wikipedia (English, no images, ~50 GB)	on
+wpm	https://download.kiwix.org/zim/wikipedia/	wikipedia_en_all_mini	Wikipedia (English, intros only, ~12 GB)	off
+so	https://download.kiwix.org/zim/stack_exchange/	stackoverflow.com_en_all	Stack Overflow (~75 GB)	off
+ee	https://download.kiwix.org/zim/stack_exchange/	electronics.stackexchange.com_en_all	Electronics Stack Exchange (~4 GB)	on
+de	https://download.kiwix.org/zim/stack_exchange/	german.stackexchange.com_mul_all	German Stack Exchange	off
+es	https://download.kiwix.org/zim/stack_exchange/	spanish.stackexchange.com_mul_all	Spanish Stack Exchange	off

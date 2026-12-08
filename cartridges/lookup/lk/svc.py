@@ -1,0 +1,140 @@
+"""Start, stop and check the helper services (lookupd, reranker, query embedder) and the existing model server."""
+import os, signal, socket, subprocess, time
+
+from . import conf, net
+
+LOG = f"{conf.STATE}/log"
+
+
+def _spawn(argv, log, env=None, name=None):
+    os.makedirs(LOG, exist_ok=True)
+    with open(f"{LOG}/{log}", "wb") as f:
+        # argv[0] is given its own name: qwen-server finds (and kills) its model by matching its directory in the command line
+        return subprocess.Popen([name or argv[0]] + argv[1:], executable=argv[0], stdout=f, stderr=subprocess.STDOUT,
+                                stdin=subprocess.DEVNULL, start_new_session=True, env=env)
+
+
+def lookupd_up():
+    try:
+        s = socket.socket(socket.AF_UNIX); s.settimeout(2); s.connect(conf.SOCK); s.close()
+        return True
+    except OSError:
+        return False
+
+
+def start_lookupd():
+    if lookupd_up(): return
+    p = _spawn([f"{conf.ROOT}/bin/lookupd", "--sources", f"{conf.ROOT}/sources.tsv", "--zim-dir", conf.ZIMS, "--index-dir", conf.INDEX,
+                "--socket", conf.SOCK, "--idle", "90"], "lookupd.log")
+    for _ in range(150):
+        if lookupd_up(): return
+        if p.poll() is not None: break
+        time.sleep(0.2)
+    raise RuntimeError(f"lookupd did not start; see {LOG}/lookupd.log")
+
+
+def free_vram():
+    try:
+        return int(subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=5).stdout.split()[0])
+    except Exception:
+        return 0
+
+
+def _pids(name):
+    out = subprocess.run(["pgrep", "-f", f"^{name} "], capture_output=True, text=True).stdout.split()
+    return [int(x) for x in out]
+
+
+def _llama(name, model, port, extra, gpu):
+    env = dict(os.environ, LD_LIBRARY_PATH=conf.LLAMA)
+    if not gpu: env["CUDA_VISIBLE_DEVICES"] = ""
+    argv = [f"{conf.LLAMA}/llama-server", "-m", f"{conf.MODELS}/{model}", "-ngl", "99" if gpu else "0", "--host", "127.0.0.1", "--port", str(port)]
+    return _spawn(argv + extra + ([] if gpu else ["-t", "4"]), f"{name}.log", env, name)
+
+
+def _wait(p, port):
+    for _ in range(120):
+        if net.healthy(port): return True
+        if p.poll() is not None: return False
+        time.sleep(0.5)
+    return False
+
+
+RR = {"model": None, "gpu": True}
+
+
+def _rr_state():
+    """Which reranker is running: (model file, on gpu) or (None, False)."""
+    for pid in _pids("lookup-rerank"):
+        try:
+            a = open(f"/proc/{pid}/cmdline").read().split("\0")
+            return os.path.basename(a[a.index("-m") + 1]), a[a.index("-ngl") + 1] != "0"
+        except (OSError, ValueError):
+            pass
+    return None, False
+
+
+def start_rerank(model=None):
+    """English/code reranker by default; the multilingual one replaces it when a question or source needs it."""
+    model = model or conf.RERANK_EN
+    cur, gpu = _rr_state()
+    if cur == model and net.healthy(conf.RERANK):
+        RR.update(model=cur, gpu=gpu); return gpu
+    stop("lookup-rerank")
+    extra = ["--reranking", "-c", "4096", "-b", "512", "-ub", "512", "-np", "2"]       # small buffers: leave the model server room
+    for gpu in ((True, False) if free_vram() > 300 else (False,)):
+        p = _llama("lookup-rerank", model, conf.RERANK, extra, gpu)
+        if _wait(p, conf.RERANK):
+            RR.update(model=model, gpu=gpu); return gpu
+        stop("lookup-rerank")
+    raise RuntimeError(f"reranker did not start; see {LOG}/lookup-rerank.log")
+
+
+def start_embed():
+    if net.healthy(conf.EMBED) and _pids("lookup-embedq"): return
+    stop("lookup-embedq")
+    p = _llama("lookup-embedq", conf.EMBED_MODEL, conf.EMBED, ["--embedding", "--pooling", "mean", "--embd-normalize", "2", "-c", "2048", "-ub", "512", "-np", "4"], False)
+    if not _wait(p, conf.EMBED): raise RuntimeError(f"query embedder did not start; see {LOG}/lookup-embedq.log")
+
+
+def start_llm():
+    if net.healthy(conf.LLM): return
+    r = subprocess.run([f"{conf.HOME}/.local/bin/qwen-server", "start"], capture_output=True, text=True, timeout=400)
+    if not net.healthy(conf.LLM, 5): raise RuntimeError("model server did not start: " + (r.stdout + r.stderr).strip()[-300:])
+
+
+def stop(name):
+    for pid in _pids(name):
+        try: os.kill(pid, signal.SIGTERM)
+        except OSError: pass
+    for _ in range(40):
+        if not _pids(name): return
+        time.sleep(0.1)
+    for pid in _pids(name):
+        try: os.kill(pid, signal.SIGKILL)
+        except OSError: pass
+
+
+def ensure(llm=True, rerank=None):
+    start_lookupd()
+    if llm: start_llm()          # before the reranker: the large model must get its memory first
+    start_embed()
+    start_rerank(rerank)
+
+
+def stop_all():
+    for n in ("lookup-rerank", "lookup-embedq"): stop(n)
+    for pid in _pids(f"{conf.ROOT}/bin/lookupd"):
+        try: os.kill(pid, signal.SIGTERM)
+        except OSError: pass
+
+
+def status():
+    m, gpu = _rr_state()
+    rows = [("model server", net.healthy(conf.LLM), f"port {conf.LLM}"), ("lookupd", lookupd_up(), conf.SOCK),
+            ("reranker", net.healthy(conf.RERANK), f"{m} on {'GPU' if gpu else 'CPU'}" if m else ""), ("query embedder", net.healthy(conf.EMBED), conf.EMBED_MODEL)]
+    for n, ok, note in rows: print(f"{n:15s} {'up' if ok else 'down':5s} {note if ok else ''}")
+    print(f"free GPU memory {free_vram()} MiB")
+    if lookupd_up():
+        for s in net.d.call("status")["sources"]:
+            print(f"  {s['key']:6s} {s['file'][:48]:48s} {s['date']}  vectors {s['vectors']:>9d}  meta {s['meta']:>9d}  aliases {s['aliases']:>9d}  {s['note']}")

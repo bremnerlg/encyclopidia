@@ -1,0 +1,3 @@
+{"id":"h-x86-popcount","quick":true,"prompt":"Write the x86-64 Linux (System V) assembly function `uint32_t popcount32(uint32_t x)` (number of set bits) in GNU as Intel syntax (start with .intel_syntax noprefix) in func.S in the current directory. Test it before answering.","check":{"type":"asm_func","arch":"x86-64","file":"func.S","test":"tests/popcount32.c"}}
+{"id":"h-x86-getpid","quick":true,"prompt":"What is the x86-64 Linux system call number of getpid? End with: ANSWER: <number>","check":{"type":"regex","patterns":["^\\s*39\\b"]}}
+{"id":"h-x86-div-rem","quick":true,"prompt":"After the x86-64 instruction `div rcx` (unsigned 128/64-bit division), which register holds the remainder? End with: ANSWER: <register>","check":{"type":"regex","patterns":["\\brdx\\b"]}}

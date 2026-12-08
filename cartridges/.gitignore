@@ -1,0 +1,10 @@
+venv/
+kb/
+evalruns/
+harness/*/build/
+__pycache__/
+lookup/bin/lookupd
+lookup/bin/lkbuild
+lookup/bin/lkdump
+lookup/bin/lkbooks
+*/casebook/

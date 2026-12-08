@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# spice FILE.cir: simulate a netlist with ngspice in batch mode (sandboxed, 30 s) and print the results
+# compactly: .meas results, .op node voltages/branch currents, and any .print output. Netlist tips:
+#   .op for DC operating point; .tran 1u 5m; .ac dec 50 1 1Meg; .meas tran vmax MAX v(out)
+#   .meas ac fc WHEN vdb(out)=-3   (needs .ac); use .control/.endc only if you know ngspice scripting.
+set -uo pipefail
+f=${1:?usage: spice FILE.cir}; [[ -f $f ]] || { echo "spice: no such file: $f"; exit 2; }
+command -v ngspice >/dev/null || { echo "FAIL: ngspice is not installed (sudo apt install ngspice)"; exit 1; }
+W=$(mktemp -d "${TMPDIR:-/tmp}/spice.XXXXXX"); trap 'rm -rf "$W"' EXIT
+cp "$f" "$W/in.cir"
+out=$("$(dirname "$0")/sandbox" -t 30 "$W" ngspice -b in.cir 2>&1); rc=$?
+err=$(grep -iE "error|fatal|singular|timestep too small|unknown|no such" <<<"$out" | grep -v -i "no errors" | head -10)
+res=$(grep -E "^\s*[A-Za-z_][A-Za-z0-9_()\[\]#.:-]*\s*=\s*[-+0-9.eE]+" <<<"$out" | grep -v -iE "^\s*(temp|tnom|trtol|reltol|abstol|vntol|gmin|itl|method)" | head -40)
+tbl=$(awk '/^Index[ \t]/{p=1} p' <<<"$out" | head -30)
+[[ -n $res ]] && { echo "results:"; echo "$res"; }
+[[ -n $tbl ]] && { echo "table:"; echo "$tbl"; }
+if [[ -n $err ]]; then echo "FAIL: ngspice reported problems:"; echo "$err"; exit 1; fi
+[[ $rc -ne 0 ]] && { echo "FAIL: ngspice exit code $rc"; tail -15 <<<"$out"; exit 1; }
+[[ -z $res && -z $tbl ]] && { echo "ran, but printed no results: add .op, .meas or .print lines"; exit 1; }
+echo "OK: simulation finished"

@@ -1,0 +1,2 @@
+{"id":"h-rv32-strlen","quick":true,"prompt":"Write the RV32IMC assembly function `uint32_t strlen_u(const char *s)` (standard RISC-V calling convention, GNU as) in func.S in the current directory. Test it before answering.","check":{"type":"asm_func","arch":"rv32","file":"func.S","test":"tests/strlen_u.c"}}
+{"id":"h-rv-lui-opcode","quick":true,"prompt":"What is the 7-bit major opcode field of the RISC-V LUI instruction, in binary? End with: ANSWER: <7 binary digits>","check":{"type":"regex","patterns":["0110111"]}}

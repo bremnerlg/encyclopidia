@@ -1,0 +1,79 @@
+[
+ {
+  "config": "baseline",
+  "vram_mib": 3587,
+  "code": {
+   "tok_s": 46.2,
+   "n": 640,
+   "accept": null
+  },
+  "edit": {
+   "tok_s": 45.7,
+   "n": 640,
+   "accept": null
+  },
+  "math": {
+   "tok_s": 46.1,
+   "n": 640,
+   "accept": null
+  }
+ },
+ {
+  "config": "mtp-gguf-nospec",
+  "vram_mib": 3591,
+  "code": {
+   "tok_s": 45.8,
+   "n": 640,
+   "accept": null
+  },
+  "edit": {
+   "tok_s": 45.3,
+   "n": 640,
+   "accept": null
+  },
+  "math": {
+   "tok_s": 45.8,
+   "n": 640,
+   "accept": null
+  }
+ },
+ {
+  "config": "mtp-n2",
+  "error": "server failed to start (see /tmp/bench-1742226-mtp-n2.log)"
+ },
+ {
+  "config": "mtp-n3",
+  "error": "server failed to start (see /tmp/bench-1742226-mtp-n3.log)"
+ },
+ {
+  "config": "mtp-n4",
+  "error": "server failed to start (see /tmp/bench-1742226-mtp-n4.log)"
+ },
+ {
+  "config": "mtp-n6",
+  "error": "server failed to start (see /tmp/bench-1742226-mtp-n6.log)"
+ },
+ {
+  "config": "ngram-mod",
+  "vram_mib": 3587,
+  "code": {
+   "tok_s": 46.0,
+   "n": 640,
+   "accept": null
+  },
+  "edit": {
+   "tok_s": 229.3,
+   "n": 640,
+   "accept": 0.93
+  },
+  "math": {
+   "tok_s": 45.9,
+   "n": 640,
+   "accept": null
+  }
+ },
+ {
+  "config": "mtp-n3+ngram",
+  "error": "server failed to start (see /tmp/bench-1742226-mtp-n3+ngram.log)"
+ }
+]

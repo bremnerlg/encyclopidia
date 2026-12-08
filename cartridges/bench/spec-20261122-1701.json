@@ -1,0 +1,33 @@
+[
+ {
+  "config": "mtp-n3-q8draft",
+  "error": "server failed to start (see /tmp/bench-1745239-mtp-n3-q8draft.log)"
+ },
+ {
+  "config": "mtp-n2-q8draft",
+  "error": "server failed to start (see /tmp/bench-1745239-mtp-n2-q8draft.log)"
+ },
+ {
+  "config": "mtp-n3-16k",
+  "vram_mib": 3819,
+  "code": {
+   "tok_s": 79.5,
+   "n": 640,
+   "accept": 0.66
+  },
+  "edit": {
+   "tok_s": 103.0,
+   "n": 640,
+   "accept": 0.98
+  },
+  "math": {
+   "tok_s": 91.2,
+   "n": 640,
+   "accept": 0.81
+  }
+ },
+ {
+  "config": "mtp-n3+ngram-q8draft",
+  "error": "server failed to start (see /tmp/bench-1745239-mtp-n3+ngram-q8draft.log)"
+ }
+]

@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# vote: solve a problem N times in parallel with the local model; majority answer + agreement. See _vote.py.
+exec "$HOME/.local/share/cartridges/venv/bin/python" -I "$(dirname "$0")/_vote.py" "$@"

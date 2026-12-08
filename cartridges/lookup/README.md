@@ -1,0 +1,77 @@
+# lookup: checked answers from your offline library
+
+Searches the Kiwix archives (Wikipedia, Stack Overflow, Electronics / German / Spanish Stack Exchange), your books and
+the ESP-IDF v6.1 docs, and answers only what the sources state, with verbatim quotes. The design and the
+measurements behind it are in PLAN.md.
+
+## Use it
+
+In Pi:
+
+| | |
+|---|---|
+| `/ask QUESTION` | checked answer card straight from the pipeline (the model does not rewrite it) |
+| `/ask scope:bk QUESTION` | only some sources: `wp` Wikipedia, `so` Stack Overflow, `ee` Electronics SE, `de`, `es`, `bk` books |
+| `/research QUESTION` | several facts combined ("how much deeper is X than Y", "capital of the country where Z happened") |
+| `/find QUERY` | ranked pages only, a few seconds |
+| `/why` | how the last answer was reached: plan, best pages, what each source said on its own |
+| `/lookup status` / `/lookup stop` | helper services |
+
+The model also has two tools, `lookup` and `lookup_open`, and the `lookup` cartridge sends general-knowledge
+questions to them. If a reply after a lookup contains numbers that are in no lookup result, Pi asks the model once to
+fix or remove them.
+
+From the shell: `lookup ask|research|find|open|why|status|start|stop` (see `lookup --help`).
+
+## Reading an answer card
+
+| Tier | Meaning |
+|---|---|
+| CONFIRMED | at least two independent pages say it, each checked on its own |
+| SINGLE SOURCE | one page says it, checked |
+| SUPPORTED | longer answer; every sentence was checked against the sources it cites; unsupported sentences were removed |
+| CONFLICT / THE SOURCES DISAGREE | the sources give different answers; all are shown with their sources |
+| DERIVED | `/research`: combined from verified steps, arithmetic done by code |
+| NOT FOUND | no source states it; the nearest pages are listed. Nothing is guessed |
+
+Quotes are inserted by code from the source text, never typed by the model. `<wp:Lake_Baikal#11>` style references
+open the source: `lookup open wp:Lake_Baikal#11` or the `lookup_open` tool.
+
+## Where things are
+
+| What | Where |
+|---|---|
+| Indexes (shared, synced, read-only) | `~/Documents/shared/Notes/Books/index/<source>/` with `manifest.json` |
+| Code | `~/.local/share/cartridges/lookup/` (`lk/` Python, `src/` C++, `pi/index.ts`, `bin/`) |
+| Pi extension | `~/.pi/agent/extensions/lookup/index.ts` (copy of `pi/index.ts`) |
+| Models | `~/.local/share/llm-models/lookup/` (pinned in `SHA256SUMS`) |
+| Local state: logs, traces, scratch | `~/.local/state/lookup/` |
+| Book classes (what counts as evidence) | `books-classes.tsv` |
+
+The indexes hold no absolute paths and are keyed by archive UUID, so another machine with the same archives can use
+them. If an archive is replaced, its index is refused until rebuilt.
+
+## Rebuilding
+
+```
+lookup-build status                 what is current
+lookup-build all                    everything that is missing or out of date
+lookup-build pass KEY               one full pass over an archive (minutes)
+lookup-build embed KEY              1-bit vectors on the GPU, resumable (hours for so and wp)
+lookup-build publish KEY            move finished files into the shared index directory
+lookup-build pass bk && lookup-build publish bk && lookup-build embed bk && lookup-build publish bk   after adding books
+lookup-build clean KEY              delete scratch files once KEY is published
+```
+
+Compile the C++ parts with `make -C src` (needs libzim, libxapian, libzstd dev packages).
+
+## Checking accuracy
+
+```
+python -m lk.evals wiki30           30 Wikipedia questions with known answers
+python -m lk.evals traps            20 questions with false premises: every one should be NOT FOUND
+python -m lk.evals planted          a false fact planted in the best source: the answer must not repeat it
+python -m lk.evals so-dup --split tune --n 300     real duplicate questions from Stack Overflow (retrieval)
+```
+
+Run them from this directory with the cartridges venv Python. Results go to `~/.local/state/lookup/evals/`.

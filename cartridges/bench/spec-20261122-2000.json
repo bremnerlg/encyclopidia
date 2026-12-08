@@ -1,0 +1,14 @@
+[
+ {
+  "config": "iq4xs-mtp-24k+ngram",
+  "error": "server failed to start (see /tmp/bench-1884158-iq4xs-mtp-24k+ngram.log)"
+ },
+ {
+  "config": "q4km-mtp-24k+ngram",
+  "error": "server failed to start (see /tmp/bench-1884158-q4km-mtp-24k+ngram.log)"
+ },
+ {
+  "config": "iq4xs-mtp-20k+ngram",
+  "error": "server failed to start (see /tmp/bench-1884158-iq4xs-mtp-20k+ngram.log)"
+ }
+]

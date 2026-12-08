@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+# Local model server: llama-server (CUDA) on :9931 running one profile from ~/.local/share/llm-models/profiles.
+# (Direct llama-server instead of the router: the router keeps generating after a client disconnects,
+#  which blocked the GPU for minutes after every Esc/timeout; llama-server stops within ~1 s.)
+#
+# Usage: qwen-server start [PROFILE]   start (default profile: core); no-op if already running
+#        qwen-server switch PROFILE    restart with another profile (e.g. core-mtp16k, deep)
+#        qwen-server stop | restart | status | profiles | log
+#        qwen-server idle [SECONDS]    wait until no request is being processed (exit 1 if still busy)
+#
+# Profile files: one "flag value" or "flag" per line -> --flag value. Optional directives:
+#   # require-free-vram-mib N      # require-free-ram-mib N
+set -euo pipefail
+
+[ -f "$HOME/.config/encyclopidia/env" ] && . "$HOME/.config/encyclopidia/env"
+LLAMA_DIR="${LLAMA_DIR:-$HOME/.local/opt/llama.cpp-b12580/cuda/llama-b12580}"
+PROFILES="$HOME/.local/share/llm-models/profiles"
+PORT="${QWEN_PORT:-9931}"
+STATE="${XDG_STATE_HOME:-$HOME/.local/state}/qwen-server"
+PIDFILE="$STATE/pid"; LOG="$STATE/server.log"; PROFFILE="$STATE/profile"
+DEFAULT_PROFILE=core
+mkdir -p "$STATE"
+
+server_pids() { pgrep -f "^$LLAMA_DIR/llama" || true; }
+running() { [[ -f "$PIDFILE" ]] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; }
+healthy() { curl -sf --max-time 2 "http://127.0.0.1:$PORT/health" 2>/dev/null | grep -q -E '"ok"|sleep'; }
+free_vram_mib() { nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -d ' '; }
+free_ram_mib() { awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo; }
+gpu_apps() { nvidia-smi 2>/dev/null | awk '/Processes:/{p=1} p && /MiB/ {print "  " $0}'; }
+directive() { { grep -E "^#\s*$2\s+[0-9]+" "$1" 2>/dev/null || true; } | awk '{print $3}' | head -1; }
+
+profile_args() {  # print one argument per line
+  local f="$PROFILES/$1.conf" key rest
+  [[ -f "$f" ]] || { echo "unknown profile '$1' (see: qwen-server profiles)" >&2; return 1; }
+  while read -r key rest; do
+    [[ -z "$key" || "$key" == \#* ]] && continue
+    printf '%s\n' "--$key"; [[ -n "$rest" ]] && printf '%s\n' "$rest"
+  done < "$f"
+}
+
+stop() {
+  local pids; pids=$(server_pids)
+  if [[ -z "$pids" ]]; then rm -f "$PIDFILE"; echo "not running"; return; fi
+  kill $pids 2>/dev/null || true
+  for _ in $(seq 20); do [[ -z "$(server_pids)" ]] && break; sleep 0.5; done
+  pids=$(server_pids); [[ -n "$pids" ]] && kill -9 $pids 2>/dev/null || true
+  rm -f "$PIDFILE"; echo stopped
+}
+
+start() {
+  local prof="${1:-}"
+  if running && healthy; then
+    if [[ -z "$prof" || "$prof" == "$(cat "$PROFFILE" 2>/dev/null)" ]]; then
+      echo "already running ($(cat "$PROFFILE" 2>/dev/null), pid $(cat "$PIDFILE")) on :$PORT"; return; fi
+  fi
+  prof="${prof:-$DEFAULT_PROFILE}"
+  mapfile -t args < <(profile_args "$prof") || exit 1
+  [[ ${#args[@]} -gt 0 ]] || exit 1
+  if running || [[ -n "$(server_pids)" ]]; then stop >/dev/null; fi
+  if command -v ollama >/dev/null; then   # free VRAM held by Ollama models
+    ollama ps 2>/dev/null | awk 'NR>1{print $1}' | xargs -r -n1 ollama stop 2>/dev/null || true
+  fi
+  local need_ram need_vram free
+  need_ram=$(directive "$PROFILES/$prof.conf" require-free-ram-mib); need_vram=$(directive "$PROFILES/$prof.conf" require-free-vram-mib)
+  if [[ -n "$need_ram" && "$(free_ram_mib)" -lt "$need_ram" ]]; then
+    echo "not starting '$prof': it needs ${need_ram} MiB free RAM but only $(free_ram_mib) MiB is available (close other programs or models)"; exit 3
+  fi
+  free=$(free_vram_mib); need_vram=${need_vram:-3600}
+  if [[ -n "$free" && "$free" -lt "$need_vram" ]]; then
+    echo "warning: only ${free} MiB VRAM free; profile '$prof' needs ~${need_vram} MiB. Programs using the GPU:"; gpu_apps
+  fi
+  LD_LIBRARY_PATH="$LLAMA_DIR" nohup "$LLAMA_DIR/llama-server" "${args[@]}" --host 127.0.0.1 --port "$PORT" >"$LOG" 2>&1 9>&- &
+  echo $! >"$PIDFILE"; echo "$prof" >"$PROFFILE"
+  for _ in $(seq 240); do
+    if healthy; then echo "ready: $prof on http://127.0.0.1:$PORT (pid $(cat "$PIDFILE"))"; return; fi
+    if ! running; then echo "server exited; see $LOG"; grep -E "error|failed" "$LOG" | grep -v '^\[' | tail -5; exit 1; fi
+    if grep -q -E "CUDA error|out of memory|failed to allocate" "$LOG" 2>/dev/null; then
+      echo "model crashed: not enough GPU memory. From $LOG:"
+      grep -E "CUDA error|out of memory|failed to allocate" "$LOG" | grep -v '^\[.*\] #' | head -4
+      echo "Programs using the GPU:"; gpu_apps
+      echo "Fix: close GPU-heavy apps (Steam, browsers with hardware acceleration), or use a profile with less context."
+      stop >/dev/null; exit 1
+    fi
+    sleep 1
+  done
+  echo "timed out waiting for the model to load; see $LOG"; exit 1
+}
+
+idle() {  # wait until no slot is processing
+  local secs="${1:-300}" t=0
+  while (( t < secs * 2 )); do
+    if ! running; then return 0; fi
+    if curl -s --max-time 2 "http://127.0.0.1:$PORT/slots" 2>/dev/null | python3 -c 'import json,sys; sys.exit(0 if not any(s.get("is_processing") for s in json.load(sys.stdin)) else 1)' 2>/dev/null; then return 0; fi
+    sleep 0.5; t=$((t + 1))
+  done
+  return 1
+}
+
+# Serialize mutating commands (pi-local, cart-eval and extensions may race). The lock is taken once here;
+# stop/start calls inside the script run under it, so nothing nests.
+case "${1:-start}" in
+  start|switch|stop|restart) exec 9>"$STATE/lock"; flock 9 ;;
+esac
+
+case "${1:-start}" in
+  start) start "${2:-}" ;;
+  switch) [[ -n "${2:-}" ]] || { echo "usage: qwen-server switch PROFILE"; exit 2; }; stop >/dev/null; start "$2" ;;
+  stop) stop ;;
+  restart) p=$(cat "$PROFFILE" 2>/dev/null || echo "$DEFAULT_PROFILE"); stop >/dev/null; start "$p" ;;
+  status)
+    if running && healthy; then echo "running: $(cat "$PROFFILE" 2>/dev/null) (:$PORT), $(curl -s http://127.0.0.1:$PORT/health)"
+    elif running; then echo "running but not healthy (:$PORT)"; else echo "not running"; fi ;;
+  profiles) for f in "$PROFILES"/*.conf; do n=$(basename "$f" .conf); printf "%-14s %s\n" "$n" "$(head -1 "$f" | sed 's/^# *//')"; done ;;
+  idle) idle "${2:-300}" ;;
+  log) tail -f "$LOG" ;;
+  *) echo "usage: $0 [start [PROFILE]|switch PROFILE|stop|restart|status|profiles|idle [SECS]|log]"; exit 2 ;;
+esac

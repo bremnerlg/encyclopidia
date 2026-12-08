@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""cart-eval: run the cartridge eval sets through Pi and score them automatically.
+
+  cart-eval [--module M ...] [--quick] [--ids a,b] [--label NAME] [--timeout SECONDS] [--vanilla] [--check-only DIR]
+  --set NAME: question set to run (default core; also holdout = questions not covered by cards/skills)
+  --vanilla: plain Pi without extensions, AGENTS.md or skills (baseline for comparison)
+  --snapshot [DIR]: freeze AGENTS.md + extensions (from DIR, default ~/.pi/agent) into the run directory at start,
+             so editing the live configuration during a long run cannot change what is being measured
+
+Each item runs in a fresh directory under ~/.local/share/cartridges/evalruns/<label>/<id>/ (events.jsonl and
+the files the model wrote are kept). Results: evalruns/<label>/results.jsonl plus a summary table.
+--check-only DIR re-scores an existing run directory without calling the model.
+"""
+import json, os, re, shutil, subprocess, sys, time
+
+HOME = os.path.expanduser("~")
+C = os.path.join(HOME, ".local/share/cartridges")
+BIN = os.path.join(C, "bin")
+MODULES = ["c99", "asm-x86", "asm-riscv", "asm-xtensa", "electronics", "math"]
+PFX = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "μ": 1e-6, "m": 1e-3, "k": 1e3, "K": 1e3, "M": 1e6, "G": 1e9}
+
+def load_items(mods, quick, ids, evset="core"):
+    items = []
+    for m in mods:
+        f = os.path.join(C, m, "evals", f"{evset}.jsonl")
+        if not os.path.exists(f): continue
+        for line in open(f):
+            if not line.strip(): continue
+            it = json.loads(line); it["module"] = m
+            if quick and not it.get("quick"): continue
+            if ids and it["id"] not in ids: continue
+            items.append(it)
+    return items
+
+def parse_events(path):
+    final, tools, out_tok, last_total = "", 0, 0, 0
+    for line in open(path, errors="replace"):
+        try: e = json.loads(line)
+        except Exception: continue
+        if e.get("type") == "tool_execution_start": tools += 1
+        if e.get("type") == "message_end" and (e.get("message") or {}).get("role") == "assistant":
+            m = e["message"]
+            t = "\n".join(c.get("text", "") for c in m.get("content", []) if c.get("type") == "text").strip()
+            if t: final = t
+            u = m.get("usage") or {}
+            out_tok += u.get("output", 0) or 0
+            last_total = u.get("totalTokens", last_total) or last_total
+    return final, tools, out_tok, last_total
+
+def answer_of(text):
+    hits = re.findall(r"(?im)^\W*ANSWER\W*:\s*(.+?)\s*$", text)
+    if not hits:
+        hits = re.findall(r"(?i)ANSWER\W*:\s*([^\n]+)", text)
+    return (re.sub(r"[*`$]", "", hits[-1]).strip(), True) if hits else (text[-300:], False)
+
+def parse_number(s):
+    s = s.replace("−", "-").replace("–", "-")
+    s = re.sub(r"(?<=\d),(?=\d{3}\b)", "", s)
+    m = re.search(r"([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)\s*(?:×\s*10\^?\(?([-+]?\d+)\)?)?\s*([pnuµμmkKMG](?![a-z]{2}))?", s)
+    if not m: return None
+    v = float(m.group(1))
+    if m.group(2): v *= 10 ** int(m.group(2))
+    if m.group(3): v *= PFX[m.group(3)]
+    return v
+
+def sh(cmd, cwd=None, timeout=300):
+    p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=timeout)
+    return p.returncode, p.stdout + p.stderr
+
+def check(it, wd, final):
+    ck = it["check"]; t = ck["type"]
+    edir = os.path.join(C, it["module"], "evals")
+    if t in ("regex", "number", "math"):
+        ans, has = answer_of(final)
+        if not final: return False, "no final answer", ""
+        if t == "regex":
+            ok = all(re.search(p, ans, re.I) for p in ck["patterns"]) and not any(re.search(p, ans, re.I) for p in ck.get("forbid", []))
+            return ok, ("" if has else "no ANSWER line; ") + f"answer={ans[:80]!r}", ans
+        if t == "number":
+            v = parse_number(ans)
+            if v is None: return False, f"no number in {ans[:60]!r}", ans
+            ok = abs(v - ck["value"]) <= ck.get("rtol", 0.01) * abs(ck["value"])
+            return ok, f"got {v:g} want {ck['value']:g}", ans
+        rc, out = sh([os.path.join(BIN, "mcheck"), ans, ck["expected"]], timeout=60)
+        return out.strip().startswith("EQUAL"), f"answer={ans[:60]!r} mcheck: {out.strip()[:40]}", ans
+    f = os.path.join(wd, ck["file"])
+    if not os.path.exists(f): return False, f"{ck['file']} was not written", ""
+    if t == "c_func":
+        rc, out = sh([os.path.join(BIN, "crun"), f, os.path.join(edir, ck["test"])])
+        return "RAN: exit code 0" in out, out.strip().splitlines()[-1][:120] if out.strip() else "no output", ""
+    if t == "asm_func":
+        rc, out = sh([os.path.join(BIN, "asm-run"), ck["arch"], f, os.path.join(edir, ck["test"])])
+        last = out.strip().splitlines()[-1] if out.strip() else ""
+        return last.startswith("PASS"), last[:120], ""
+    if t == "asm_prog":
+        rc, out = sh([os.path.join(BIN, "asm-run"), ck["arch"], f])
+        prog = out.split("--- program output ---", 1)[-1].split("--- end ---", 1)[0].strip("\n")
+        m = re.search(r"exit code (-?\d+)", out)
+        ok = bool(re.search(ck["stdout"], prog, re.M)) and m is not None and int(m.group(1)) == ck["exit"]
+        return ok, f"stdout={prog[:30]!r} exit={m.group(1) if m else '?'}", ""
+    return False, f"unknown check type {t}", ""
+
+def main(a):
+    if "-h" in a or "--help" in a: print(__doc__); return
+    opt = lambda k, d=None: a[a.index(k) + 1] if k in a else d
+    mods = [a[i + 1] for i, x in enumerate(a) if x == "--module"] or MODULES
+    ids = set(opt("--ids", "").split(",")) - {""}
+    label = opt("--label", time.strftime("run-%Y%m%d-%H%M"))
+    tmo = int(opt("--timeout", 480))
+    recheck = opt("--check-only")
+    extra = ["--no-extensions", "--no-context-files", "--no-skills"] if "--vanilla" in a else []
+    root = recheck or os.path.join(C, "evalruns", label)
+    os.makedirs(root, exist_ok=True)
+    if "--snapshot" in a and not recheck:
+        import glob
+        i = a.index("--snapshot")
+        src = a[i + 1] if i + 1 < len(a) and not a[i + 1].startswith("-") else os.path.join(HOME, ".pi/agent")
+        snap = os.path.join(root, "_config"); os.makedirs(os.path.join(snap, "extensions"), exist_ok=True)
+        for f in glob.glob(os.path.join(src, "extensions", "*.ts")): shutil.copy(f, os.path.join(snap, "extensions"))
+        if os.path.exists(os.path.join(src, "AGENTS.md")): shutil.copy(os.path.join(src, "AGENTS.md"), snap)
+        extra = ["--no-extensions", "--no-context-files"]
+        for f in sorted(glob.glob(os.path.join(snap, "extensions", "*.ts"))): extra += ["-e", f]
+        if os.path.exists(os.path.join(snap, "AGENTS.md")): extra += ["--append-system-prompt", os.path.join(snap, "AGENTS.md")]
+        # cartridge definitions (cartridge.json + PROMPT.md) are frozen too; cartridges.ts reads CART_ROOT
+        cart_src = os.path.join(src, "cartridges") if os.path.isdir(os.path.join(src, "cartridges")) else C
+        for m in MODULES:
+            for fn in ("cartridge.json", "PROMPT.md"):
+                f = os.path.join(cart_src, m, fn)
+                if os.path.exists(f):
+                    os.makedirs(os.path.join(snap, "cartridges", m), exist_ok=True); shutil.copy(f, os.path.join(snap, "cartridges", m, fn))
+        os.environ["CART_ROOT"] = os.path.join(snap, "cartridges")
+        print("snapshot:", ", ".join(os.path.basename(f) for f in glob.glob(os.path.join(snap, "extensions", "*.ts"))))
+    items = load_items(mods, "--quick" in a, ids, opt("--set", "core"))
+    res_path = os.path.join(root, "results.jsonl")
+    results = []
+    prev = {}
+    if recheck and os.path.exists(res_path):          # keep timings when only re-scoring
+        for line in open(res_path):
+            try: d = json.loads(line); prev[d["id"]] = d.get("secs")
+            except Exception: pass
+    print(f"{len(items)} items -> {root}", flush=True)
+    for n, it in enumerate(items, 1):
+        wd = os.path.join(root, it["id"])
+        if not recheck and os.path.isdir(wd): shutil.rmtree(wd)     # fresh run: no stale files from an earlier run
+        os.makedirs(wd, exist_ok=True)
+        ev = os.path.join(wd, "events.jsonl")
+        secs = None
+        if not recheck:
+            # never start an item while the server is still busy (a killed run's request must not delay the next item)
+            subprocess.run([os.path.join(HOME, ".local/bin/qwen-server"), "idle", "120"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            t0 = time.time()
+            try:
+                with open(ev, "w") as fo, open(os.devnull) as fi:
+                    subprocess.run([os.path.join(HOME, ".local/bin/pi-local"), *extra, "--mode", "json", it["prompt"]],
+                                   cwd=wd, stdin=fi, stdout=fo, stderr=subprocess.DEVNULL, timeout=tmo,
+                                   env={**os.environ, "CART_NO_CASEBOOK": "1"})
+            except subprocess.TimeoutExpired:
+                # the run was killed; make sure its generation is gone before the next item
+                if subprocess.run([os.path.join(HOME, ".local/bin/qwen-server"), "idle", "15"]).returncode != 0:
+                    subprocess.run([os.path.join(HOME, ".local/bin/qwen-server"), "restart"], stdout=subprocess.DEVNULL)
+            secs = round(time.time() - t0, 1)
+        if recheck: secs = prev.get(it["id"], secs)
+        final, tools, out_tok, ctx = parse_events(ev) if os.path.exists(ev) else ("", 0, 0, 0)
+        try:
+            ok, why, ans = check(it, wd, final)
+        except Exception as e:
+            ok, why, ans = False, f"checker error: {e}", ""
+        r = {"id": it["id"], "module": it["module"], "pass": ok, "why": why, "secs": secs, "tools": tools,
+             "out_tokens": out_tok, "ctx_tokens": ctx}
+        results.append(r)
+        print(f"[{n}/{len(items)}] {'PASS' if ok else 'FAIL'} {it['id']:20s} {str(secs or '-'):>6}s {tools:3d} tools  {why}", flush=True)
+    with open(res_path, "w") as f:
+        for r in results: f.write(json.dumps(r) + "\n")
+    print("\nmodule        pass/total   acc   avg s  avg tools")
+    for m in MODULES + ["ALL"]:
+        rs = [r for r in results if m == "ALL" or r["module"] == m]
+        if not rs: continue
+        p = sum(r["pass"] for r in rs); s = [r["secs"] for r in rs if r["secs"]]
+        print(f"{m:12s} {p:4d}/{len(rs):<4d}  {100 * p / len(rs):5.1f}%  {sum(s) / len(s) if s else 0:6.1f}  {sum(r['tools'] for r in rs) / len(rs):6.1f}")
+    print(f"results: {res_path}")
+
+main(sys.argv[1:])

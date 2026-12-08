@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# sandbox [-t SECONDS] [-m MiB] WORKDIR CMD...  — run CMD inside bubblewrap:
+#   no network, whole filesystem read-only, $HOME hidden except toolchains, WORKDIR writable, /tmp private.
+#   -t wall-clock timeout (default 20), -m address-space limit in MiB (default 2048; 0 = none, e.g. for ASan).
+set -uo pipefail
+T=20; M=2048
+while getopts "t:m:" o; do case $o in t) T=$OPTARG;; m) M=$OPTARG;; *) exit 2;; esac; done
+shift $((OPTIND-1))
+W=$(cd "${1:?workdir}" && pwd); shift
+ro=()
+for p in "$HOME/.espressif" "$HOME/.local/share/cartridges" "$HOME/.local/opt" "$HOME/.local/bin"; do
+  [[ -e "$p" ]] && ro+=(--ro-bind "$p" "$p")
+done
+lim=""; [[ "$M" != 0 ]] && lim="ulimit -v $((M*1024));"
+exec timeout --kill-after=2 "$T" bwrap --ro-bind / / --tmpfs "$HOME" "${ro[@]}" --tmpfs /tmp --bind "$W" "$W" \
+  --proc /proc --dev /dev --unshare-all --die-with-parent --new-session --chdir "$W" \
+  --setenv HOME "$W" bash -c "$lim exec \"\$@\"" _ "$@"

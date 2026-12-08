@@ -1,0 +1,36 @@
+[
+ {
+  "config": "mtp-n3-20k",
+  "error": "server failed to start (see /tmp/bench-1745872-mtp-n3-20k.log)"
+ },
+ {
+  "config": "mtp-n3-18k",
+  "error": "server failed to start (see /tmp/bench-1745872-mtp-n3-18k.log)"
+ },
+ {
+  "config": "mtp-n4-16k",
+  "vram_mib": 3847,
+  "code": {
+   "error": "RemoteDisconnected (server crashed? see /tmp/bench-1745872-mtp-n4-16k.log)"
+  }
+ },
+ {
+  "config": "mtp-n3+ngram-16k",
+  "vram_mib": 3819,
+  "code": {
+   "tok_s": 79.7,
+   "n": 640,
+   "accept": 0.66
+  },
+  "edit": {
+   "tok_s": 331.6,
+   "n": 640,
+   "accept": 0.94
+  },
+  "math": {
+   "tok_s": 91.2,
+   "n": 640,
+   "accept": 0.81
+  }
+ }
+]

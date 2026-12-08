@@ -1,0 +1,40 @@
+[
+ {
+  "config": "iq4xs-mtp-24k+ngram",
+  "vram_mib": 3742,
+  "code": {
+   "tok_s": 66.4,
+   "n": 640,
+   "accept": 0.62
+  },
+  "edit": {
+   "tok_s": 355.1,
+   "n": 640,
+   "accept": 0.97
+  },
+  "math": {
+   "tok_s": 78.2,
+   "n": 640,
+   "accept": 0.79
+  }
+ },
+ {
+  "config": "iq4xs-mtp-20k+ngram",
+  "vram_mib": 3626,
+  "code": {
+   "tok_s": 66.6,
+   "n": 640,
+   "accept": 0.62
+  },
+  "edit": {
+   "tok_s": 363.7,
+   "n": 640,
+   "accept": 0.97
+  },
+  "math": {
+   "tok_s": 77.7,
+   "n": 640,
+   "accept": 0.79
+  }
+ }
+]

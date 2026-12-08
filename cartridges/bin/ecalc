@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""ecalc: electronics calculator with SI prefixes (p n u m k M G) and 4k7 / 2R2 notation.
+
+  ecalc ohm V=5 R=220              any two of V I R P -> the others
+  ecalc led VS VF I [E12|E24]      LED series resistor: exact R, nearest standard R >= exact, power
+  ecalc divider VIN R1 R2          divider output (R2 is the bottom resistor)
+  ecalc divider VIN VOUT [E24|E96] [RTOTAL=10k]   choose a standard R1/R2 pair for VOUT
+  ecalc rc R C                     time constant and -3 dB cutoff 1/(2*pi*R*C)
+  ecalc rc fc=1k C=100n            solve for the missing one of R, C, fc
+  ecalc lc L C                     resonant frequency 1/(2*pi*sqrt(L*C))
+  ecalc par 10k 10k 4k7 | ecalc ser 1k 2k2   parallel / series resistance
+  ecalc eseries 5k1 [E12|E24|E96]  nearest standard values below and above
+  ecalc db 0.5 [--power]           ratio -> dB (voltage ratio by default)
+  ecalc adc BITS VREF              LSB size and full-scale code
+"""
+import math, re, sys
+
+PFX = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "m": 1e-3, "": 1.0, "k": 1e3, "K": 1e3, "M": 1e6, "G": 1e9}
+E = {
+    "E6": [10, 15, 22, 33, 47, 68],
+    "E12": [10, 12, 15, 18, 22, 27, 33, 39, 47, 56, 68, 82],
+    "E24": [10, 11, 12, 13, 15, 16, 18, 20, 22, 24, 27, 30, 33, 36, 39, 43, 47, 51, 56, 62, 68, 75, 82, 91],
+    "E96": [100, 102, 105, 107, 110, 113, 115, 118, 121, 124, 127, 130, 133, 137, 140, 143, 147, 150, 154, 158,
+            162, 165, 169, 174, 178, 182, 187, 191, 196, 200, 205, 210, 215, 221, 226, 232, 237, 243, 249, 255,
+            261, 267, 274, 280, 287, 294, 301, 309, 316, 324, 332, 340, 348, 357, 365, 374, 383, 392, 402, 412,
+            422, 432, 442, 453, 464, 475, 487, 499, 511, 523, 536, 549, 562, 576, 590, 604, 619, 634, 649, 665,
+            681, 698, 715, 732, 750, 768, 787, 806, 825, 845, 866, 887, 909, 931, 953, 976],
+}
+E["E48"] = E["E96"][::2]
+STD_W = [0.125, 0.25, 0.5, 1, 2, 3, 5, 10]
+
+def num(s):
+    """Parse '4k7', '2R2', '100n', '3.3V', '20mA', '1.5k', '1e-3'."""
+    s = s.strip().replace("Ω", "").replace("ohm", "").replace("Ohm", "")
+    m = re.fullmatch(r"(\d+)([pnuµmkKMGR])(\d+)[A-Za-z]*", s)
+    if m:
+        p = 1.0 if m.group(2) == "R" else PFX[m.group(2)]
+        return float(f"{m.group(1)}.{m.group(3)}") * p
+    m = re.fullmatch(r"([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)\s*([pnuµmkKMG]?)(?:[A-Za-z]*)", s)
+    if not m:
+        raise ValueError(f"cannot parse value '{s}'")
+    return float(m.group(1)) * PFX[m.group(2)]
+
+def eng(x, unit=""):
+    if x == 0 or not math.isfinite(x): return f"{x:g} {unit}".strip()
+    exp = int(math.floor(math.log10(abs(x)) / 3) * 3); exp = max(-12, min(9, exp))
+    p = {-12: "p", -9: "n", -6: "u", -3: "m", 0: "", 3: "k", 6: "M", 9: "G"}[exp]
+    return f"{x / 10 ** exp:.4g} {p}{unit}".strip()
+
+def series_vals(name, lo=1e-1, hi=1e7):
+    base = E[name]; div = 100 if name in ("E48", "E96") else 10
+    out = []
+    for d in range(-2, 9):
+        for b in base:
+            v = b / div * 10 ** d
+            if lo <= v <= hi: out.append(round(v, 12))
+    return sorted(set(out))
+
+def nearest(x, name="E24"):
+    vals = series_vals(name)
+    below = max([v for v in vals if v <= x * (1 + 1e-9)], default=None)
+    above = min([v for v in vals if v >= x * (1 - 1e-9)], default=None)
+    return below, above
+
+def watt(p):
+    for w in STD_W:
+        if p <= w / 2: return w            # 2x derating
+    return None
+
+def kv(args):
+    d = {}
+    for a in args:
+        if "=" in a:
+            k, v = a.split("=", 1); d[k.strip().lower()] = num(v)
+    return d
+
+def main(a):
+    if not a or a[0] in ("-h", "--help"): print(__doc__); return
+    cmd, rest = a[0], a[1:]
+    if cmd == "ohm":
+        d = kv(rest); V, I, R, P = d.get("v"), d.get("i"), d.get("r"), d.get("p")
+        if V is not None and I is not None: R, P = V / I, V * I
+        elif V is not None and R is not None: I = V / R; P = V * I
+        elif I is not None and R is not None: V = I * R; P = V * I
+        elif P is not None and V is not None: I = P / V; R = V / I
+        elif P is not None and I is not None: V = P / I; R = V / I
+        elif P is not None and R is not None: I = math.sqrt(P / R); V = I * R
+        else: print("give two of V= I= R= P="); return
+        print(f"V = {eng(V, 'V')}   I = {eng(I, 'A')}   R = {eng(R, 'ohm')}   P = {eng(P, 'W')}")
+    elif cmd == "led":
+        vs, vf, i = num(rest[0]), num(rest[1]), num(rest[2]); ser = rest[3] if len(rest) > 3 else "E24"
+        if vs <= vf: print(f"supply {vs} V is not above the LED forward voltage {vf} V: no resistor can work"); return
+        r = (vs - vf) / i; _, up = nearest(r, ser); ia = (vs - vf) / up; p = ia ** 2 * up
+        print(f"exact R = ({eng(vs,'V')} - {eng(vf,'V')}) / {eng(i,'A')} = {eng(r,'ohm')}")
+        print(f"use {eng(up,'ohm')} ({ser}, next value up): I = {eng(ia,'A')}, resistor power = {eng(p,'W')} -> rate it >= {watt(p)} W")
+    elif cmd == "divider":
+        vin = num(rest[0])
+        if len(rest) >= 3 and not rest[2].upper().startswith("E") and "=" not in rest[2]:
+            r1, r2 = num(rest[1]), num(rest[2]); vout = vin * r2 / (r1 + r2); i = vin / (r1 + r2)
+            print(f"Vout = Vin*R2/(R1+R2) = {eng(vout,'V')}   divider current = {eng(i,'A')}   (R1 top, R2 bottom; unloaded)")
+            return
+        vout = num(rest[1]); ser = next((x.upper() for x in rest[2:] if x.upper().startswith("E")), "E24")
+        rt = kv(rest[2:]).get("rtotal", 10e3)
+        best = None
+        for r2 in series_vals(ser, rt / 100, rt * 10):
+            r1x = r2 * (vin - vout) / vout
+            for r1 in [v for v in nearest(r1x, ser) if v]:
+                v = vin * r2 / (r1 + r2); err = abs(v - vout) / vout
+                score = err + 0.02 * abs(math.log10((r1 + r2) / rt))
+                if best is None or score < best[0]: best = (score, r1, r2, v, err)
+        _, r1, r2, v, err = best
+        print(f"R1 (top) = {eng(r1,'ohm')}, R2 (bottom) = {eng(r2,'ohm')} ({ser}) -> Vout = {eng(v,'V')} ({err*100:.2f}% error), current {eng(vin/(r1+r2),'A')}")
+    elif cmd == "rc":
+        d = kv(rest)
+        if not d and len(rest) == 2: d = {"r": num(rest[0]), "c": num(rest[1])}
+        R, C, fc = d.get("r"), d.get("c"), d.get("fc")
+        if R is not None and C is not None: fc = 1 / (2 * math.pi * R * C)
+        elif fc is not None and C is not None: R = 1 / (2 * math.pi * fc * C)
+        elif fc is not None and R is not None: C = 1 / (2 * math.pi * fc * R)
+        else: print("give R and C, or fc= with R= or C="); return
+        print(f"R = {eng(R,'ohm')}   C = {eng(C,'F')}   tau = RC = {eng(R*C,'s')}   fc = 1/(2*pi*R*C) = {eng(fc,'Hz')}   (5 tau = {eng(5*R*C,'s')})")
+    elif cmd == "lc":
+        L, C = num(rest[0]), num(rest[1]); f = 1 / (2 * math.pi * math.sqrt(L * C))
+        print(f"f0 = 1/(2*pi*sqrt(L*C)) = {eng(f,'Hz')}   characteristic impedance sqrt(L/C) = {eng(math.sqrt(L/C),'ohm')}")
+    elif cmd in ("par", "ser"):
+        rs = [num(x) for x in rest]
+        r = sum(rs) if cmd == "ser" else 1 / sum(1 / x for x in rs)
+        print(f"{'series' if cmd == 'ser' else 'parallel'}: {eng(r,'ohm')}")
+    elif cmd == "eseries":
+        x = num(rest[0]); ser = rest[1].upper() if len(rest) > 1 else "E24"
+        lo, hi = nearest(x, ser)
+        print(f"{ser}: below {eng(lo,'')}, above {eng(hi,'')}  (target {eng(x,'')})")
+    elif cmd == "db":
+        r = num(rest[0]); pw = "--power" in rest
+        print(f"{(10 if pw else 20) * math.log10(r):.3f} dB ({'power' if pw else 'voltage/current'} ratio {r:g})")
+    elif cmd == "adc":
+        bits, vref = int(rest[0]), num(rest[1])
+        print(f"{bits}-bit, Vref {eng(vref,'V')}: LSB = Vref/2^{bits} = {eng(vref/2**bits,'V')}, codes 0..{2**bits-1}")
+    else:
+        print(__doc__)
+
+try:
+    main(sys.argv[1:])
+except (ValueError, IndexError, ZeroDivisionError) as e:
+    print(f"ecalc: {e.__class__.__name__}: {e}. Run `ecalc --help` for usage."); sys.exit(2)

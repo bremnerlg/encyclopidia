@@ -1,0 +1,4 @@
+# file	url	sha256   (always installed: lookup's embedder and rerankers)
+bekko-embedding-v1-a25m-Q8_0.gguf	https://huggingface.co/hotchpotch/bekko-embedding-v1-a25m-GGUF/resolve/main/bekko-embedding-v1-a25m-Q8_0.gguf	f905325002c0ac60729f0abefaf5ea515a8e233f74fe07445ec2a613b5694795
+gte-reranker-modernbert-base-Q8_0.gguf	https://huggingface.co/jolleyboy/gte-reranker-modernbert-base-GGUF/resolve/main/gte-reranker-modernbert-base-Q8_0.gguf	a07b83e10287a8896bfdfaaf2a5a68381cf8a61c7007875563b3112c9d50206a
+multilingual-reranker-small-v1.2-Q8_0.gguf	https://huggingface.co/Q-P1NG/multilingual-reranker-small-GGUF/resolve/main/multilingual-reranker-small-v1.2-Q8_0.gguf	fdc769dc038e490edba23cb6313c96d7272e93e7be5945487fb7f136af27478d

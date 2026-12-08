@@ -1,0 +1,4 @@
+{"id":"h-c99-reverse_bits","quick":true,"prompt":"Write the C99 function `uint32_t reverse_bits32(uint32_t x)` in solution.c (no main): it returns x with the order of its 32 bits reversed (bit 0 becomes bit 31).","check":{"type":"c_func","file":"solution.c","test":"tests/reverse_bits32.c"}}
+{"id":"h-c99-intdiv","quick":true,"prompt":"In C99, what is the value of the int expression `-7 / 2`? End with: ANSWER: <value>","check":{"type":"regex","patterns":["^\\s*-3\\b"]}}
+{"id":"h-esp-gpio-in","quick":true,"prompt":"What is the address of the ESP32 register that holds the input values of GPIO0-31? End with: ANSWER: 0x<address>","check":{"type":"regex","patterns":["0x3ff4403c"]}}
+{"id":"h-esp-rmt","quick":true,"prompt":"In ESP-IDF v6.1, which function creates a new RMT TX (transmit) channel? End with: ANSWER: <function name>","check":{"type":"regex","patterns":["rmt_new_tx_channel"]}}

@@ -1,0 +1,7 @@
+# key	kind	archive file prefix	language	label
+wp	wp	wikipedia_en_all	en	Wikipedia
+so	se	stackoverflow.com_	en	Stack Overflow
+ee	se	electronics.stackexchange.com_	en	Electronics SE
+de	se	german.stackexchange.com_	de	German SE
+es	se	spanish.stackexchange.com_	es	Spanish SE
+bk	bk	books.xapian	multi	Books

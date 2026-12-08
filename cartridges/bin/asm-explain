@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# asm-explain ARCH 'C code' | FILE.c  [-O0|-O1|-O2|-Os]
+#   Show the assembly gcc really generates for a C function (a local Compiler Explorer).
+#   ARCH: x86-64 (AT&T) | x86-64-intel | rv32 (ESP32-C3, rv32imc ilp32) | rv64 | xtensa (ESP32, windowed ABI)
+#   Inline code gets <stdint.h>, <stddef.h>, <stdbool.h> included automatically. Default -O2.
+#   Use it to learn calling conventions, idioms and instruction choices before writing assembly by hand.
+set -uo pipefail
+[[ $# -ge 2 ]] || { sed -n '2,6p' "$0"; exit 2; }
+arch=$1; code=$2; opt=${3:--O2}
+w=$(mktemp -d "${TMPDIR:-/tmp}/asmx.XXXXXX"); trap 'rm -rf "$w"' EXIT
+if [[ -f "$code" ]]; then cp "$code" "$w/in.c"; else
+  printf '#include <stdint.h>\n#include <stddef.h>\n#include <stdbool.h>\n%s\n' "$code" > "$w/in.c"; fi
+t() { ls -d "$HOME"/.espressif/tools/$1 2>/dev/null | tail -1; }
+case $arch in
+  x86-64|x86_64|x64|amd64) cc=gcc; fl=(-masm=att) ;;
+  x86-64-intel|intel)      cc=gcc; fl=(-masm=intel) ;;
+  rv32|riscv32|esp32c3)    cc=$(t 'riscv32-esp-elf/*/riscv32-esp-elf/bin/riscv32-esp-elf-gcc'); fl=(-march=rv32imc_zicsr -mabi=ilp32) ;;
+  rv64|riscv64)            cc=$(command -v riscv64-linux-gnu-gcc || true); fl=()
+                           [[ -n $cc ]] || { echo "rv64 needs: sudo apt install gcc-riscv64-linux-gnu"; exit 1; } ;;
+  xtensa|esp32)            cc=$(t 'xtensa-esp-elf/*/xtensa-esp-elf/bin/xtensa-esp32-elf-gcc'); fl=(-mlongcalls) ;;
+  *) echo "unknown ARCH '$arch'"; exit 2 ;;
+esac
+[[ -n $cc ]] || { echo "no compiler for ARCH '$arch' found (is the ESP-IDF toolchain installed?)"; exit 1; }
+out=$("$cc" -std=gnu99 "$opt" "${fl[@]}" -fno-asynchronous-unwind-tables -fno-stack-protector -fno-pic -S -o - "$w/in.c" 2>&1) \
+  || { echo "compile error:"; echo "$out" | sed "s|$w/||g" | head -20; exit 1; }
+# drop assembler noise, keep labels, instructions and data directives that matter
+echo "$out" | grep -v -E '^\s*\.(file|ident|section\s+\.note|cfi_|size|addrsig|attribute|option|loc|LFB|LFE)|^\s*\.p2align|^\s*#(APP|NO_APP)|^\.LF[BE]|^\s*\.text\s*$|^\s*\.literal_position' | sed '/^\s*$/d' | head -80

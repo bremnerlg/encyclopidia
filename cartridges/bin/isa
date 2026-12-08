@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""isa: exact instruction reference from the manuals in the library (with PDF page citations).
+
+  isa x86 MNEMONIC        Intel SDM vol 2 entry: opcodes, description, operation, flags (jne -> Jcc, cmovl -> CMOVcc)
+  isa xtensa MNEMONIC     Xtensa ISA Reference Manual entry: syntax, required option, description, operation,
+                          plus whether the ESP32 assembler accepts it
+  isa riscv MNEMONIC      RISC-V encoding-table line, manual paragraphs, pseudo-instruction expansion
+  isa ARCH --list [PREFIX]  list known mnemonics
+If nothing is found, the instruction does not exist under that name: do not invent instructions.
+"""
+import glob, json, os, re, subprocess, sys, tempfile
+
+HOME = os.path.expanduser("~")
+TXT = os.path.join(HOME, ".local/share/llm-models/books-text")
+CACHE = os.path.join(HOME, ".local/share/cartridges/kb/isa-index.json")
+SRC = {
+    "x86": "Intel(r) 64 and IA-32 Architectures Softwa - Intel Corporation.txt",
+    "xtensa": "xtensa.txt",
+    "riscv": "The RISC-V Instruction Set Manual, Volume - Unknown.txt",
+    "riscv-asm": "RISC-V Assembly Programmer's Manual - RISC-V International.txt",
+}
+ALIAS = {"x86-64": "x86", "x64": "x86", "amd64": "x86", "rv32": "riscv", "rv64": "riscv", "riscv32": "riscv",
+         "riscv64": "riscv", "esp32": "xtensa"}
+
+def pages(name):
+    return open(os.path.join(TXT, SRC[name]), errors="ignore").read().split("\f")
+
+def build_index():
+    idx = {"x86": {}, "xtensa": {}}
+    for i, pg in enumerate(pages("x86"), 1):
+        lines = [l for l in pg.splitlines() if l.strip()]
+        if not lines: continue
+        m = re.match(r"^\s*([A-Z][A-Za-z0-9/ ]{0,40}?)\s*[—–]\s*(\S.*?)\s*$", lines[0])
+        if m and len(lines) > 3 and re.search(r"Opcode|Instruction", " ".join(lines[1:4])):
+            for mn in re.split(r"[/ ]+", m.group(1)):
+                if mn: idx["x86"].setdefault(mn.upper(), [i, m.group(1) + " — " + m.group(2)])
+    MN = r"[A-Z][A-Z0-9]*(?:\.[A-Z0-9*]+)*"
+    for i, pg in enumerate(pages("xtensa"), 1):
+        lines = [l for l in pg.splitlines() if l.strip()]
+        if len(lines) < 3 or "Instruction Word" not in "\n".join(lines[1:6]): continue
+        first = lines[0].strip()
+        # the manual alternates layouts: "MNEMONIC  Description" (even pages), "Description ... MNEMONIC" (odd pages)
+        m = re.match(rf"^({MN})\s+(\S.*)$", first)
+        if m and not re.fullmatch(MN, m.group(2).split()[0]) and (re.search(r"\s{2,}", first) or m.group(2)[0].isupper()):
+            mn, desc = m.group(1), m.group(2)
+            m2 = re.search(rf"\s({MN})$", desc)
+            if m2 and len(mn) <= 2: mn, desc = m2.group(1), desc[: m2.start()]
+        else:
+            m = re.match(rf"^(.+?)\s+({MN})$", first)
+            if not m: continue
+            desc, mn = m.group(1), m.group(2)
+        if len(mn) < 2: continue
+        idx["xtensa"].setdefault(mn, [i, mn + " — " + re.sub(r"\s{2,}", " ", desc).strip()])
+    json.dump(idx, open(CACHE, "w"))
+    return idx
+
+def index():
+    try:
+        if os.path.getmtime(CACHE) > os.path.getmtime(os.path.join(TXT, SRC["xtensa"])): return json.load(open(CACHE))
+    except OSError:
+        pass
+    return build_index()
+
+def clean(t):
+    return "\n".join(re.sub(r"[ \t]{3,}", "  ", l).rstrip() for l in t.splitlines() if l.strip())
+
+def section(text, name, nxt, maxl):
+    m = re.search(rf"(?m)^\s*{name}\s*$(.*?)(?=^\s*(?:{nxt})\s*$|\Z)", text, re.S)
+    if not m: return ""
+    body = [l for l in m.group(1).splitlines() if l.strip()][:maxl]
+    return f"{name}:\n" + "\n".join(body)
+
+def x86(mn):
+    idx = index()["x86"]; key = mn.upper()
+    fam = None
+    if key not in idx:
+        for f, rx in (("JCC", r"J(?!MP)[A-Z]{1,4}"), ("CMOVCC", r"CMOV[A-Z]{1,4}"), ("SETCC", r"SET[A-Z]{1,4}"),
+                      ("FCMOVCC", r"FCMOV[A-Z]{1,4}")):
+            if re.fullmatch(rx, key) and f in idx: fam = f; break
+        if not fam:
+            hits = [k for k in idx if k.startswith(key)][:12]
+            print(f"No Intel SDM instruction entry named '{mn}'." + (f" Similar: {', '.join(hits)}" if hits else ""))
+            print("It may not exist: do not invent instructions."); return 1
+        key = fam
+    p, title = idx[key]
+    pg = pages("x86")
+    text = ""
+    for j in range(p - 1, min(p + 3, len(pg))):
+        if j > p - 1 and re.match(r"^\s*[A-Z][A-Za-z0-9/ ]{0,40}?\s*[—–]", (pg[j].strip().splitlines() or [""])[0]): break
+        text += pg[j] + "\n"
+    text = clean(text)
+    op = [l for l in text.splitlines()[1:40] if re.match(r"^\s*(REX|VEX|EVEX|NP|NFx|[0-9A-F]{2}\b|[0-9A-F]{2} )", l)][:22]
+    out = [f"{title}   [Intel SDM, PDF p.{p}]" + (f"  (family entry for {mn.upper()})" if fam else ""), "Opcodes:"]
+    out += [l[:140] for l in op]
+    for name, nxt, n in (("Description", "Operation|Flags Affected|Instruction Operand Encoding", 14),
+                         ("Operation", "Flags Affected|Intel C/C\\+\\+.*|SIMD Floating-Point Exceptions|Protected Mode Exceptions", 16),
+                         ("Flags Affected", "Protected Mode Exceptions|Intel C/C\\+\\+.*|Exceptions.*", 5)):
+        s = section(text, name, nxt, n)
+        if s: out.append(s)
+    print("\n".join(out)); return 0
+
+def xtensa_check(syntax_line):
+    """Assemble the manual's syntax line with dummy operands using the ESP32 assembler.
+    Returns (True/False/None, line); None = could not be checked reliably."""
+    asmline = syntax_line.strip()
+    if re.search(r"\.\*", asmline):                      # RSR.* / WSR.* / XSR.* / MAC16 families
+        if re.match(r"(RSR|WSR|XSR)\.\*", asmline): asmline = asmline.replace(".*", ".SAR", 1)
+        else: return None, asmline
+    asmline = re.sub(r"\ba([rst])\b", lambda m: {"r": "a2", "s": "a3", "t": "a4"}[m.group(1)], asmline)
+    asmline = re.sub(r"\bf([rst])\b", lambda m: {"r": "f1", "s": "f2", "t": "f3"}[m.group(1)], asmline)
+    asmline = re.sub(r"\bb([rst])\b", lambda m: {"r": "b1", "s": "b2", "t": "b3"}[m.group(1)], asmline)
+    asmline = re.sub(r"\bm[wxy]\b", "m0", asmline)
+    asmline = re.sub(r"\b(label|target)\b", ".Lfwd", asmline)
+    asmline = re.sub(r"(-?\d+)\.\.-?\d+", r"\1", asmline)        # a range: use its lower bound
+    asmline = re.sub(r"\bmaskimm\b", "1", asmline)
+    asmline = re.sub(r"\b(shiftimm|sa|imm\w*|offset\w*|s)\b", "1", asmline)
+    gcc = sorted(glob.glob(os.path.join(HOME, ".espressif/tools/xtensa-esp-elf/*/xtensa-esp-elf/bin/xtensa-esp32-elf-as")))
+    if not gcc: return None, asmline
+    with tempfile.NamedTemporaryFile("w", suffix=".s", delete=False) as f:
+        f.write(f"    .text\n    .align 4\n    {asmline.lower()}\n    nop\n    nop\n.lfwd:\n    nop\n"); name = f.name
+    p = subprocess.run([gcc[-1], "-o", os.devnull, name], capture_output=True, text=True)
+    os.unlink(name)
+    return p.returncode == 0, asmline.lower() + ("" if p.returncode == 0 else "  -> " + p.stderr.strip().splitlines()[-1].split("Error: ")[-1][:100])
+
+def xtensa(mn):
+    import fnmatch
+    idx = index()["xtensa"]; key = mn.upper()
+    if key not in idx:   # MAC16 families are written with wildcards, e.g. MULA.DA.* covers MULA.DA.LL
+        fam = [k for k in idx if "*" in k and fnmatch.fnmatchcase(key, k)]
+        if fam: key = fam[0]
+    if key not in idx:
+        hits = [k for k in idx if k.startswith(key.split(".")[0])][:12]
+        print(f"No Xtensa ISA RM entry named '{mn}'." + (f" Similar: {', '.join(hits)}" if hits else ""))
+        print("It may not exist: do not invent instructions."); return 1
+    p, title = idx[key]
+    pg = pages("xtensa"); text = clean(pg[p - 1] + "\n" + (pg[p] if p < len(pg) else ""))
+    nxt = "Instruction Word.*|Required Configuration Option|Assembler Syntax|Description|Operation|Exceptions"
+    out = [f"{title}   [Xtensa ISA Reference Manual, PDF p.{p}]"]
+    fmt = re.search(r"Instruction Word \((\w+)\)", text)
+    if fmt: out.append(f"Format: {fmt.group(1)}")
+    for name, n in (("Required Configuration Option", 2), ("Assembler Syntax", 3), ("Description", 12), ("Operation", 10), ("Exceptions", 4)):
+        s = section(text, name, nxt, n)
+        if s: out.append(s)
+    syn = section(text, "Assembler Syntax", nxt, 3).splitlines()[1:2]
+    if syn:
+        ok, line = xtensa_check(syn[0])
+        if ok is None:
+            out.append("ESP32 assembler: not checked automatically (check with verify on a small .S file)")
+        else:
+            out.append(f"ESP32 assembler: {'ACCEPTS' if ok else 'REJECTS'} `{line}`" +
+                       ("" if ok else " (option not in the ESP32 core, or operand form differs: check with asm-run xtensa f.S --check)"))
+    print("\n".join(out)); return 0
+
+def riscv(mn):
+    key = mn.upper(); found = False
+    pg = pages("riscv")
+    rows = []
+    for i, p in enumerate(pg, 1):
+        for l in p.splitlines():
+            if re.search(rf"\s{re.escape(key)}\s*$", l) and re.search(r"\b[01]{7}\b", l):
+                rows.append((i, re.sub(r"\s{2,}", "  ", l.strip())))
+    if rows:
+        found = True
+        print(f"{key} encoding (RISC-V ISA manual listing):")
+        for i, r in rows[:3]: print(f"  {r}   [PDF p.{i}]")
+    hits = []
+    for i, p in enumerate(pg, 1):
+        for para in re.split(r"\n\s*\n", p):
+            if re.search(rf"\b{re.escape(key)}\b", para) and len(para) > 120 and not re.search(r"\b[01]{7}\b", para):
+                hits.append((para.count(key), i, re.sub(r"\s+", " ", para.strip())))
+    hits.sort(key=lambda h: (-h[0], h[1]))
+    if hits:
+        found = True
+        print("From the manual:")
+        for _, i, para in hits[:3]: print(f"  [PDF p.{i}] {para[:420]}")
+    try:
+        asm = pages("riscv-asm")
+        ps = [(i, re.sub(r"\s{2,}", "  ", l.strip())) for i, p in enumerate(asm, 1) for l in p.splitlines()
+              if re.match(rf"^\s*{re.escape(mn.lower())}\b", l.strip()) and len(l.strip()) < 160]
+        if ps:
+            found = True
+            print("Pseudo-instruction / assembler forms (RISC-V Assembly Programmer's Manual):")
+            for i, l in ps[:5]: print(f"  {l}   [PDF p.{i}]")
+    except OSError:
+        pass
+    if not found:
+        print(f"Nothing found for RISC-V '{mn}'. It may not exist: do not invent instructions. Try kb search --mod asm-riscv.")
+        return 1
+    return 0
+
+def main(a):
+    if len(a) < 2 or a[0] in ("-h", "--help"): print(__doc__); return 2
+    arch = ALIAS.get(a[0].lower(), a[0].lower())
+    if a[1] == "--list":
+        if arch == "riscv": print("riscv: use isa riscv MNEMONIC (no fixed list)"); return 0
+        keys = sorted(index().get(arch, {}))
+        pre = a[2].upper() if len(a) > 2 else ""
+        print(" ".join(k for k in keys if k.startswith(pre))); return 0
+    return {"x86": x86, "xtensa": xtensa, "riscv": riscv}.get(arch, lambda m: (print(f"unknown arch {a[0]}"), 2)[1])(a[1])
+
+sys.exit(main(sys.argv[1:]) or 0)

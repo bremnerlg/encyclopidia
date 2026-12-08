@@ -1,0 +1,4 @@
+{"id":"h-el-series-caps","quick":true,"prompt":"What is the total capacitance of two 47 uF capacitors connected in series? End with: ANSWER: <value in farads>","check":{"type":"number","value":2.35e-5,"rtol":0.01}}
+{"id":"h-el-ldo","quick":true,"prompt":"A linear regulator drops 5 V to 3.3 V while supplying 250 mA. How much power does it dissipate? End with: ANSWER: <value in watts>","check":{"type":"number","value":0.425,"rtol":0.01}}
+{"id":"h-el-i2c-rpmax","quick":true,"prompt":"What is the maximum pull-up resistor value for a 400 kHz (fast-mode) I2C bus with 200 pF bus capacitance, using the I2C specification's rise-time rule? End with: ANSWER: <value in ohms>","check":{"type":"number","value":1770.3,"rtol":0.02}}
+{"id":"h-el-xc","quick":true,"prompt":"What is the reactance of a 100 nF capacitor at 1 kHz? End with: ANSWER: <value in ohms>","check":{"type":"number","value":1591.5,"rtol":0.01}}

@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# lookup-build-rest: finish the semantic indexes in priority order (Stack Overflow, books, Wikipedia), publishing each
+# into Books/index and deleting its scratch files as soon as it is done. Safe to stop and rerun: embedding resumes.
+# Pause it (for example to free the GPU) with: lookup-build-rest --stop
+set -uo pipefail
+B="$(dirname "$(readlink -f "$0")")/lookup-build"
+LOG="$HOME/.local/state/lookup/build/embed.log"
+if [[ "${1:-}" == "--stop" ]]; then
+  pkill -f '^bash .*lookup-build-res[t]'; pkill -f 'lkembe[d]\.py'; pkill -f '^llama-embe[d] '; echo stopped; exit 0
+fi
+for k in so bk wp; do
+  if "$B" status | grep -q "^$k: up to date"; then echo "$k: already done"; continue; fi
+  "$B" embed "$k" && "$B" publish "$k" && "$B" clean "$k" || { echo "$k: failed, stopping"; exit 1; }
+done
+echo "all semantic indexes built"

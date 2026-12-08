@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""asm-run: assemble, link and RUN assembly code for a target, and report PASS/FAIL.
+
+  asm-run ARCH FUNC.S [TEST.c]      run TEST.c's main() linked with FUNC.S (exit code 0 = PASS)
+  asm-run ARCH FUNC.S               x86-64 / rv64: FUNC.S is a whole program (_start or main)
+                                    xtensa / rv32: assemble-only check (give a TEST.c to run it)
+  asm-run ARCH FUNC.S --check       assemble only: validates syntax and instructions for ARCH
+
+ARCH: x86-64 (GNU as AT&T or `.intel_syntax noprefix`, or NASM syntax: auto-detected)
+      rv64   (riscv64 Linux, qemu-riscv64)          rv32   (ESP32-C3 in QEMU, rv32imc, ilp32)
+      xtensa (ESP32 in QEMU, windowed ABI: entry a1,N ... retw.n)
+TEST.c is plain C99: declare the asm function (e.g. `int32_t add3(int32_t, int32_t, int32_t);`),
+call it, printf the results, and return non-zero if a check fails.
+"""
+import glob, os, re, shutil, subprocess, sys, tempfile, time, fcntl
+
+HOME = os.path.expanduser("~")
+CART = os.path.join(HOME, ".local/share/cartridges")
+SANDBOX = os.path.join(CART, "bin/sandbox")
+ACTIVATE = os.path.join(HOME, ".espressif/tools/activate_idf_v6.1.sh")
+ALIASES = {"x86-64": "x86-64", "x86_64": "x86-64", "x64": "x86-64", "amd64": "x86-64", "x86": "x86-64",
+           "rv64": "rv64", "riscv64": "rv64", "rv32": "rv32", "riscv32": "rv32", "esp32c3": "rv32",
+           "xtensa": "xtensa", "esp32": "xtensa", "lx6": "xtensa"}
+CHIP = {"xtensa": "esp32", "rv32": "esp32c3"}
+
+def tool(pattern):
+    hits = sorted(glob.glob(os.path.join(HOME, ".espressif/tools", pattern)))
+    return hits[-1] if hits else None
+
+def run(cmd, cwd=None, timeout=120, shell=False):
+    p = subprocess.run(cmd, cwd=cwd, timeout=timeout, shell=shell, capture_output=True, text=True, errors="replace")
+    return p.returncode, (p.stdout + p.stderr)
+
+def errs(text, files, limit=30):
+    keep = []
+    for line in text.splitlines():
+        if re.search(r"(error|warning|Error|undefined reference|multiple definition|ld returned)", line) and "Werror" not in line:
+            for f in files:
+                line = line.replace(os.path.dirname(os.path.abspath(f)) + "/", "")
+            keep.append(re.sub(r"\x1b\[[0-9;]*[mK]", "", line))
+    return "\n".join(keep[:limit]) or "\n".join(text.splitlines()[-limit:])
+
+def fail(msg, detail=""):
+    print(f"FAIL: {msg}")
+    if detail: print(detail)
+    sys.exit(1)
+
+def is_nasm(src):
+    gnu = re.search(r"^\s*\.(text|globl|global|section|intel_syntax|att_syntax|data|type|align)\b", src, re.M)
+    nasm = re.search(r"^\s*(section|segment)\s+\.?\w+|^\s*global\s+\w+|^\s*bits\s+(16|32|64)\b|^\s*extern\s+\w+", src, re.M | re.I)
+    return bool(nasm and not gnu)
+
+def show_output(text, rc):
+    lines = text.splitlines()
+    print("--- program output ---")
+    print("\n".join(lines[:60]) + (f"\n... ({len(lines)} lines, truncated)" if len(lines) > 60 else ""))
+    print("--- end ---")
+
+# ---------------------------------------------------------------------------------------- x86-64 / rv64
+def native(arch, asm, test, check):
+    src = open(asm, errors="ignore").read()
+    w = tempfile.mkdtemp(prefix="asmrun.")
+    try:
+        if arch == "x86-64":
+            cc = "gcc"; qemu = None
+            nasm = is_nasm(src)
+            syntax = "NASM" if nasm else ("GNU as, Intel syntax" if re.search(r"^\s*\.intel_syntax", src, re.M) else "GNU as, AT&T syntax")
+        else:
+            cc = shutil.which("riscv64-linux-gnu-gcc"); qemu = shutil.which("qemu-riscv64"); nasm = False
+            syntax = "GNU as, rv64gc"
+            if not cc or not qemu:
+                fail("rv64 needs `sudo apt install gcc-riscv64-linux-gnu libc6-dev-riscv64-cross qemu-user` (not installed yet)")
+        obj = os.path.join(w, "func.o")
+        if nasm:
+            if not shutil.which("nasm"): fail("NASM syntax detected but nasm is not installed (sudo apt install nasm), or rewrite for GNU as with .intel_syntax noprefix")
+            rc, out = run(["nasm", "-f", "elf64", "-g", "-o", obj, asm])
+        else:
+            rc, out = run([cc, "-c", "-g", "-o", obj, asm])
+        if rc: fail(f"assembler errors ({syntax})", errs(out, [asm]))
+        if check:
+            print(f"OK: {asm} assembles cleanly for {arch} ({syntax})"); return
+        prog = os.path.join(w, "prog")
+        static = ["-static"] if arch == "rv64" else ["-no-pie"]
+        if test:
+            rc, out = run([cc, "-std=c99", "-g", "-O1", "-Wall", "-Wextra", *static, "-o", prog, test, obj, "-lm"])
+        elif re.search(r"\b_start\b", src):
+            rc, out = run([cc, "-nostdlib", "-static", *([] if arch == "rv64" else ["-no-pie"]), "-o", prog, obj])
+        elif re.search(r"\bmain\b", src):
+            rc, out = run([cc, *static, "-o", prog, obj])
+        else:
+            fail("nothing to run: give a TEST.c that calls the function, or define _start/main in the .s file")
+        if rc: fail("link errors", errs(out, [asm] + ([test] if test else [])))
+        cmd = [qemu, prog] if qemu else [prog]
+        t = time.time()
+        rc, out = run([SANDBOX, "-t", "10", w, *cmd], timeout=30)
+        show_output(out, rc)
+        if rc in (124, 137): fail("timed out after 10 s (infinite loop?)")
+        if rc >= 128 or rc < 0:
+            sig = {139: "SIGSEGV (bad memory access)", 132: "SIGILL (illegal instruction)", 136: "SIGFPE (divide error)", 135: "SIGBUS", 134: "SIGABRT"}.get(rc, f"signal {rc - 128}")
+            fail(f"crashed with {sig}")
+        print(("PASS" if rc == 0 else "FAIL") + f": exit code {rc} ({arch}, {syntax}, {time.time() - t:.2f} s)")
+        sys.exit(0 if rc == 0 else 1)
+    finally:
+        shutil.rmtree(w, ignore_errors=True)
+
+# ---------------------------------------------------------------------------------------- ESP harness
+def harness(arch, asm, test, check):
+    tmp = tempfile.mkdtemp(prefix="asmrun.")                  # lives until the harness copy/build is done
+    try:
+        _harness(arch, asm, test, check, tmp)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+def _harness(arch, asm, test, check, tmp):
+    chip = CHIP[arch]
+    proj = os.path.join(CART, "harness", chip)
+    if arch == "xtensa":
+        cc = tool("xtensa-esp-elf/*/xtensa-esp-elf/bin/xtensa-esp32-elf-gcc"); flags = []
+        qemu = tool("tools/qemu-xtensa/*/qemu/bin/qemu-system-xtensa"); machine = ["-M", "esp32", "-m", "4M"]
+        a2l = tool("xtensa-esp-elf/*/xtensa-esp-elf/bin/xtensa-esp32-elf-addr2line")
+    else:
+        cc = tool("riscv32-esp-elf/*/riscv32-esp-elf/bin/riscv32-esp-elf-gcc"); flags = ["-march=rv32imc_zicsr_zifencei", "-mabi=ilp32"]
+        qemu = tool("tools/qemu-riscv32/*/qemu/bin/qemu-system-riscv32"); machine = ["-M", "esp32c3"]
+        a2l = tool("riscv32-esp-elf/*/riscv32-esp-elf/bin/riscv32-esp-elf-addr2line")
+    if asm == "-":                                            # C-only test running on the target chip
+        asm = os.path.join(tmp, "none.S")
+        open(asm, "w").write("    .text\n")
+    rc, out = run([cc, *flags, "-c", "-g", "-o", os.path.join(tmp, "f.o"), asm])
+    if rc: fail(f"assembler errors ({arch}, {chip})", errs(out, [asm]))
+    if check or not test:
+        print(f"OK: {asm} assembles cleanly for {arch} ({chip})" + ("" if check else "; give a TEST.c to run it"))
+        return
+    with open(os.path.join(proj, ".lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)                       # one build at a time per harness
+        shutil.copy(asm, os.path.join(proj, "main", "user_func.S"))
+        shutil.copy(test, os.path.join(proj, "main", "user_harness.c"))
+        b = os.path.join(proj, "build")
+        t0 = time.time()
+        # a wiped build/ (missing CMake cache or QEMU efuse image) is set up again instead of failing every run
+        cfg = "" if os.path.exists(os.path.join(b, "CMakeCache.txt")) else "idf.py -B build reconfigure >/dev/null && "
+        if not os.path.exists(os.path.join(b, "qemu_efuse.bin")):
+            cfg += ("python -I -c \"import sys,os; sys.path.insert(0, os.environ['IDF_PATH'] + '/tools'); "
+                    "from idf_py_actions.qemu_ext import QEMU_TARGETS as T; "
+                    f"open('build/qemu_efuse.bin', 'wb').write(T['{chip}'].default_efuse)\" && ")
+        rc, out = run(f". '{ACTIVATE}' >/dev/null 2>&1 && {cfg}cmake --build build && cd build && "
+                      f"python -m esptool --chip={chip} merge-bin --output=qemu_flash.bin --pad-to-size=4MB @flash_args",
+                      cwd=proj, timeout=300, shell=True)
+        if rc: fail(f"build errors ({chip})", errs(out, [asm, test]))
+        tb = time.time() - t0
+        log = os.path.join(b, "uart.txt")
+        if os.path.exists(log): os.remove(log)
+        cmd = [qemu, *machine, "-drive", "file=qemu_flash.bin,if=mtd,format=raw",
+               "-drive", "file=qemu_efuse.bin,if=none,format=raw,id=efuse",
+               "-global", f"driver=nvram.{chip}.efuse,property=drive,value=efuse",
+               "-display", "none", "-monitor", "none", "-nic", "none", "-serial", "file:uart.txt"]
+        p = subprocess.Popen([SANDBOX, "-t", "30", "-m", "0", b, *cmd], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        t1 = time.time(); text = ""; m = None
+        while time.time() - t1 < 25:
+            time.sleep(0.2)
+            if os.path.exists(log):
+                text = open(log, errors="replace").read().replace("\r", "")
+                m = re.search(r"@@EXIT (-?\d+)@@", text)
+                if m or "Rebooting..." in text or p.poll() is not None: break
+        p.kill(); p.wait()
+        tr = time.time() - t1
+    body = text.split("@@START@@", 1)[1] if "@@START@@" in text else text
+    body = body.split("@@EXIT", 1)[0].strip("\n")
+    show_output(body, 0)
+    if m:
+        rc = int(m.group(1))
+        print(("PASS" if rc == 0 else "FAIL") + f": exit code {rc} ({arch} on {chip} QEMU; build {tb:.1f} s, run {tr:.1f} s)")
+        sys.exit(0 if rc == 0 else 1)
+    panic = re.search(r"Guru Meditation Error:[^\n]*", text)
+    if panic:
+        pc = re.search(r"PC\s*:\s*(0x[0-9a-fA-F]+)|MEPC\s*:\s*(0x[0-9a-fA-F]+)", text)
+        where = ""
+        if pc and a2l:
+            addr = pc.group(1) or pc.group(2)
+            _, loc = run([a2l, "-f", "-e", os.path.join(proj, "build", "asm_harness.elf"), addr])
+            where = f"\nCrash PC {addr} is in: " + " at ".join(loc.split())
+        fail(f"CPU exception: {panic.group(0)}{where}")
+    fail("no exit marker within 25 s (infinite loop, or the function never returned)",
+         "\n".join(text.splitlines()[-8:]))
+
+def main():
+    a = sys.argv[1:]
+    if len(a) < 2 or a[0] in ("-h", "--help"):
+        print(__doc__); sys.exit(2)
+    arch = ALIASES.get(a[0].lower())
+    if not arch: fail(f"unknown ARCH '{a[0]}' (use x86-64, rv64, rv32 or xtensa)")
+    check = "--check" in a
+    files = [x for x in a[1:] if x != "--check"]
+    asm = files[0]; test = files[1] if len(files) > 1 else None
+    for f in files:
+        if f != "-" and not os.path.isfile(f): fail(f"no such file: {f}")
+    if asm == "-" and (arch in ("x86-64", "rv64") or not test):
+        fail("'-' (no assembly) is only for running a TEST.c on xtensa/rv32 targets")
+    if arch in ("x86-64", "rv64"): native(arch, asm, test, check)
+    else: harness(arch, asm, test, check)
+
+if __name__ == "__main__":
+    main()

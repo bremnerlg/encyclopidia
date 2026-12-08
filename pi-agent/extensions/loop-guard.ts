@@ -1,0 +1,464 @@
+/**
+ * loop-guard: keeps a small local model (24K context) out of the two traps seen in testing.
+ *
+ * 1. Repeats: a call is a "repeat" when the exact same tool + arguments was already issued and
+ *    nothing has changed the workspace since (no write/edit, no mutating bash). The 3rd identical
+ *    repeat is blocked with an explanation. After MAX_BLOCKS blocks in a row or MAX_RUN_BLOCKS blocks in
+ *    one prompt (the model was seen interleaving repeats with new calls) every tool is disabled until the
+ *    next user prompt, so the model must answer. The run is never terminated: that left no answer at all.
+ * 2. Context floods: `read` of a large file without a small `limit` is blocked with instructions
+ *    to grep first (a single read of a 7,000-line header used 13K of the 24K context).
+ * 3. Search guard (lookup / kb_search / lookup_open / kb_page): the 4B model repeated the same search 5-7
+ *    times, ignored blocks, and then the repeat rule killed the run with no answer. Now, per session:
+ *    - every lookup/kb_search query is remembered (normalized token set); a near-duplicate (see isNearDup)
+ *      is rewritten before it runs: first by asking the local model for 3 other queries (max 2 per prompt),
+ *      falling back to the keywords of the original; the result gets a note saying what was really searched.
+ *    - when nothing new can be found (or after MAX_SEARCHES searches in one prompt) the call is blocked
+ *      WITHOUT terminate, the reason lists the earlier searches, and lookup/kb_search are removed from the
+ *      active tools for the rest of the prompt, so the model has to answer. They are restored at the next prompt.
+ *    - an exact repeat of lookup_open/kb_page is blocked with the cached text as the reason (tool_call cannot
+ *      return a result, so the "block" text is the page itself).
+ *    These blocks do not count towards the block limits of rule 1. Too many opens / repeated opens disable
+ *    every tool, like rule 1.
+ *    The pure helpers (normalize, isNearDup, pickCandidate, ...) are named exports so tests can import them.
+ */
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { readFileSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { resolve } from "node:path";
+
+// ===== search guard: pure helpers (exported for tests; no TS-only syntax so Node can strip types) =====
+const STOP = new Set(
+  ("a an the of in on at to for from by with and or is are was were be been do does did can could should would " +
+    "it its this that these those as into than then there their they i me my you your we our how what which who " +
+    "whom why when where whose not no please tell give show find get use using used via per vs").split(" "),
+);
+const FILLER = new Set(
+  ("specific specifically steps step involved involve process required require requirement explain explanation " +
+    "details detail information info about cite citation source sources page pages exact exactly overview " +
+    "describe description definition basic general").split(" "),
+);
+const FILLER_PHRASES = /\b(what is|what are|what's|how does|how do|how to|steps involved|tell me about)\b/g;
+
+/** crude stemmer: strip -ing/-ed/-es/-ly/-s when at least 3 letters remain */
+export function stem(w) {
+  if (w.length < 5 && !/s$/.test(w)) return w;
+  const cut = (suffix) => (w.endsWith(suffix) && w.length - suffix.length >= 3 ? w.slice(0, -suffix.length) : null);
+  let r = cut("ing") ?? cut("ed") ?? cut("ly");
+  if (r) return r;
+  if (/(s|x|z|ch|sh)es$/.test(w) && (r = cut("es"))) return r;
+  if (!w.endsWith("ss") && (r = cut("s"))) return r;
+  return w;
+}
+
+/** lowercase, drop punctuation / stopwords / filler, stem; keeps numbers and identifiers (esp32, gpio) */
+export function normalize(q) {
+  const t = String(q ?? "")
+    .toLowerCase()
+    .replace(FILLER_PHRASES, " ")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w && !STOP.has(w) && !FILLER.has(w));
+  return new Set(t.map(stem));
+}
+
+/** Jaccard >= 0.6, or the smaller set (>= 2 tokens) is contained in the larger. Empty sets: only equal raw text. */
+export function isNearDup(a, b, rawA, rawB) {
+  if (a.size === 0 || b.size === 0) {
+    return a.size === b.size && rawA !== undefined && rawB !== undefined && String(rawA).trim().toLowerCase() === String(rawB).trim().toLowerCase();
+  }
+  const [small, large] = a.size <= b.size ? [a, b] : [b, a];
+  let inter = 0;
+  for (const t of small) if (large.has(t)) inter += 1;
+  if (inter === small.size && small.size >= 2) return true;
+  return inter / (a.size + b.size - inter) >= 0.6;
+}
+
+/** first candidate that is not a near-duplicate of any earlier query (and not empty), else null */
+export function pickCandidate(earlier, candidates) {
+  const prev = earlier.map((e) => [normalize(e), e]);
+  for (const c of candidates ?? []) {
+    if (typeof c !== "string") continue;
+    const n = normalize(c);
+    if (n.size === 0) continue;
+    if (!prev.some(([pn, pr]) => isNearDup(n, pn, c, pr))) return c.trim();
+  }
+  return null;
+}
+
+/** keywords-only version of a query (fallback when the model cannot propose alternatives) */
+export const keywordQuery = (q) => [...normalize(q)].join(" ");
+
+/** short result titles: first 3 non-empty lines, each cut to 150 chars */
+export function resultTitles(text) {
+  return String(text ?? "").split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 3).map((l) => l.slice(0, 150));
+}
+
+/** ask the local model for 3 alternative queries; returns [] on any failure */
+export async function proposeQueries(prompt, tool, earlier, signal) {
+  const base = process.env.SEARCH_GUARD_URL ?? "http://127.0.0.1:9931";
+  const sigs = [AbortSignal.timeout(15_000), signal].filter(Boolean);
+  try {
+    const r = await fetch(base + "/v1/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      signal: sigs.length > 1 ? AbortSignal.any(sigs) : sigs[0],
+      body: JSON.stringify({
+        messages: [
+          {
+            role: "user",
+            content:
+              `A search (${tool}) keeps returning the same results. The user asked: "${String(prompt).slice(0, 500)}"\n` +
+              `Queries already tried: ${earlier.map((e) => `"${e}"`).join("; ")}\n` +
+              `Give 3 different search queries: synonyms, broader or narrower terms, or the technical name. Keywords only, no sentences.`,
+          },
+        ],
+        chat_template_kwargs: { enable_thinking: false },
+        response_format: {
+          type: "json_schema",
+          json_schema: {
+            name: "q",
+            schema: { type: "object", properties: { queries: { type: "array", items: { type: "string" }, minItems: 3, maxItems: 3 } }, required: ["queries"] },
+          },
+        },
+        temperature: 0.8,
+        max_tokens: 150,
+      }),
+    });
+    const j = await r.json();
+    const q = JSON.parse(j.choices[0].message.content).queries;
+    return Array.isArray(q) ? q.filter((x) => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+const MAX_SEARCHES = 10; // executed lookup + kb_search calls per prompt; the 11th triggers "answer now"
+const MAX_REPHRASES = 2; // auto-rephrases per prompt
+const SEARCH_TOOLS = ["lookup", "kb_search"];
+const OPEN_TOOLS = ["lookup_open", "kb_page"];
+const MAX_OPENS = 12; // lookup_open + kb_page calls per prompt
+const MAX_OPENS_AFTER_ANSWER_NOW = 3; // reads still allowed after "answer now" (to read cited sources)
+const MAX_OPEN_REPEATS = 2; // exact repeats of an open per prompt before all search tools go away
+const QUERY_FIELD = { lookup: "question", kb_search: "query" };
+const textOf = (content) => (content ?? []).map((c) => (c.type === "text" ? c.text ?? "" : "")).join("\n");
+
+const REPEAT_LIMIT = 2; // allow the same call twice, block the third
+const MAX_BLOCKS = 6; // consecutive blocks before giving up on the run
+const MAX_RUN_BLOCKS = 5; // total blocks in one prompt before giving up
+const READ_MAX_LINES = 250; // larger files must be read with offset/limit
+const READ_MAX_LIMIT = 200; // clamp for explicit limits
+const MUTATING_BASH = /(sed\s+-i|\bmv\s|\brm\s|\bcp\s|\btee\b|>|cargo\s+(new|init|add|remove|fix|fmt)|git\s+(clone|checkout|apply|reset))/;
+
+// line count without reading huge files into memory (> 2 MB: estimate from the size)
+const lineCount = (path: string, size: number) =>
+  size > 2_000_000 ? Math.round(size / 40) : readFileSync(path, "utf8").split("\n").length;
+
+export default function (pi: ExtensionAPI) {
+  let epoch = 0; // bumps whenever the workspace may have changed
+  let blocksInARow = 0;
+  let blocksThisRun = 0;
+  let callsSinceVerifyOk = -1; // -1: no passing verify yet in this prompt
+  let nudged = false;
+  const seen = new Map<string, { epoch: number; count: number }>();
+
+  // search guard state: memory lives for the whole session, counters per prompt
+  type Entry = { tokens: Set<string>; raw: string; book: unknown; titles: string[] };
+  const mem: Record<string, Entry[]> = { lookup: [], kb_search: [] };
+  const opened = new Map<string, string>(); // exact-reference cache: tool + args -> result text
+  const rewrites = new Map<string, { original: string; replacement: string; earlier: string[] }>();
+  const pending = new Map<string, { entry?: Entry; openKey?: string }>(); // toolCallId -> where to store the result
+  let userPrompt = "";
+  let searchesThisPrompt = 0;
+  let rephrasesThisPrompt = 0;
+  let removedTools: string[] = [];
+  let opensThisPrompt = 0;
+  let openRepeatsThisPrompt = 0;
+  let opensAfterAnswerNow = -1; // -1: "answer now" not reached in this prompt
+
+  // give back the tools "answer now" / block() took away (no-op when nothing was removed)
+  const restoreTools = () => {
+    if (!removedTools.length) return;
+    const active = pi.getActiveTools();
+    const all = new Set(pi.getAllTools().map((t) => t.name));
+    const back = removedTools.filter((n) => all.has(n) && !active.includes(n));
+    if (back.length) pi.setActiveTools([...active, ...back]);
+    removedTools = [];
+  };
+  const reset = () => {
+    restoreTools();
+    epoch = 0;
+    blocksInARow = 0;
+    blocksThisRun = 0;
+    seen.clear();
+    mem.lookup = [];
+    mem.kb_search = [];
+    opened.clear();
+    rewrites.clear();
+    pending.clear();
+  };
+  pi.on("session_start", async () => reset());
+  pi.on("before_agent_start", async (event) => {
+    if (event.messageType === "user") {
+      blocksThisRun = 0;
+      blocksInARow = 0;
+      seen.clear(); // repeat counters are per prompt
+      callsSinceVerifyOk = -1;
+      nudged = false;
+      userPrompt = String((event as { prompt?: string }).prompt ?? "");
+      searchesThisPrompt = 0;
+      rephrasesThisPrompt = 0;
+      opensThisPrompt = 0;
+      openRepeatsThisPrompt = 0;
+      opensAfterAnswerNow = -1;
+      restoreTools();
+    }
+    return undefined;
+  });
+
+  // "answer now": block without terminate and take the search tools away for the rest of this prompt
+  // all=true also removes lookup_open/kb_page (the model was seen re-opening the same missing page 100+ times)
+  const answerNow = (why: string, all = false) => {
+    const active0 = pi.getActiveTools();
+    const gone = all ? active0 : SEARCH_TOOLS; // all: no tools left at all, so the next message must be the answer
+    if (opensAfterAnswerNow < 0) opensAfterAnswerNow = 0;
+    const lines: string[] = [];
+    for (const t of SEARCH_TOOLS)
+      for (const e of mem[t]) lines.push(`- ${t} "${e.raw}"${e.titles.length ? ": " + e.titles.join(" | ") : ""}`);
+    const active = active0;
+    const drop = gone.filter((n) => active.includes(n));
+    if (drop.length) {
+      pi.setActiveTools(active.filter((n) => !gone.includes(n)));
+      removedTools = [...new Set([...removedTools, ...drop])];
+    }
+    return {
+      block: true,
+      terminate: false,
+      reason:
+        `search-guard: ${why} Searching is now disabled for this question. Searches so far:\n${lines.join("\n")}\n` +
+        `Answer now from these; say what could not be found.`,
+    };
+  };
+
+  // too many blocks: instead of terminating (a silent stop with no answer), take every tool away so the model
+  // has to write its answer; tools come back at the next user prompt
+  const block = (reason: string) => {
+    blocksInARow += 1;
+    blocksThisRun += 1;
+    if (blocksInARow < MAX_BLOCKS && blocksThisRun < MAX_RUN_BLOCKS) return { block: true, terminate: false, reason };
+    const active = pi.getActiveTools();
+    if (active.length) {
+      pi.setActiveTools([]);
+      removedTools = [...new Set([...removedTools, ...active])];
+    }
+    return {
+      block: true,
+      terminate: false,
+      reason:
+        reason +
+        " Too many blocked calls: all tools are now disabled for this question. Write your final answer now from " +
+        "what you already have, and say clearly what you could not find or verify.",
+    };
+  };
+
+  pi.on("tool_call", async (event, ctx) => {
+    const input = (event.input ?? {}) as Record<string, unknown>;
+
+    // --- wrap-up nudge: a passing verify followed by 6 more calls without any file change -------
+    if (callsSinceVerifyOk >= 0 && event.toolName !== "write" && event.toolName !== "edit") {
+      callsSinceVerifyOk += 1;
+      if (callsSinceVerifyOk > 6 && !nudged) {
+        nudged = true;
+        return block(
+          "loop-guard: your solution already passed verify and nothing has changed since. Stop testing and " +
+            "exploring: write your final answer now (code, explanation, and the sources you used).",
+        );
+      }
+    }
+
+    // --- large-file reads -------------------------------------------------------------------
+    if (event.toolName === "read") {
+      const p = String(input.path ?? "");
+      const full = p.startsWith("~/") ? resolve(homedir(), p.slice(2)) : resolve(ctx.cwd, p);
+      const limit = Number(input.limit ?? 0);
+      try {
+        const st = statSync(full);
+        if (st.isFile() && st.size > 12_000) {
+          const lines = lineCount(full, st.size);
+          if (lines > READ_MAX_LINES) {
+            if (!limit) {
+              const hint = /\/register\/soc\/\w+_reg\.h$/.test(full)
+                ? " For ESP32 registers run `esp-reg NAME` instead: it prints the address and bit fields."
+                : "";
+              return block(
+                `loop-guard: ${p} has ${lines} lines, too big for your context. Find the lines you need with ` +
+                  `\`grep -n 'NAME' ${p} | head -20\`, then read only that part: read with offset=<line> and ` +
+                  `limit<=${READ_MAX_LIMIT}.${hint}`,
+              );
+            }
+            if (limit > READ_MAX_LIMIT) input.limit = READ_MAX_LIMIT; // clamp silently
+          }
+        }
+      } catch {
+        // missing file etc.: let the read tool report it
+      }
+    }
+
+    // --- bash dumps of large files (cat FILE without a narrowing filter) ------------------------
+    if (event.toolName === "bash") {
+      const cmd = String(input.command ?? "");
+      const m = cmd.match(/^\s*cat\s+([^\s|;&<>]+)\s*(?:2>\S+)?\s*$/) ?? cmd.match(/^\s*cat\s+([^\s|;&<>]+)\s*\|\s*(?:less|more|cat)\b/);
+      if (m) {
+        const p = m[1];
+        const full = p.startsWith("~/") ? resolve(homedir(), p.slice(2)) : resolve(ctx.cwd, p);
+        try {
+          const st = statSync(full);
+          if (st.isFile() && st.size > 12_000) {
+            const lines = lineCount(full, st.size);
+            if (lines > READ_MAX_LINES) {
+              return block(
+                `loop-guard: ${p} has ${lines} lines, too big to print. Use \`grep -n 'NAME' ${p} | head -20\` and then ` +
+                  `read only the lines you need (read with offset/limit). For ESP32 registers use the esp_reg tool.`,
+              );
+            }
+          }
+        } catch {
+          // let bash report missing files
+        }
+      }
+    }
+
+    // --- search guard: lookup / kb_search near-duplicates, lookup_open / kb_page exact repeats -----
+    if (OPEN_TOOLS.includes(event.toolName)) {
+      const sorted = Object.fromEntries(Object.entries(input).sort(([a], [b]) => (a < b ? -1 : 1)));
+      if (typeof sorted.ref === "string") sorted.ref = sorted.ref.trim().replace(/^<|>$/g, "");
+      const okey = `${event.toolName} ${JSON.stringify(sorted)}`;
+      const cached = opened.get(okey);
+      if (cached !== undefined) {
+        openRepeatsThisPrompt += 1;
+        if (openRepeatsThisPrompt > MAX_OPEN_REPEATS) return answerNow("You keep re-opening the same reference.", true);
+        return { block: true, terminate: false, reason: "[search-guard: you already opened this; here it is again]\n" + cached.slice(0, 6000) };
+      }
+      opensThisPrompt += 1;
+      if (opensAfterAnswerNow >= 0) opensAfterAnswerNow += 1;
+      if (opensThisPrompt > MAX_OPENS || opensAfterAnswerNow > MAX_OPENS_AFTER_ANSWER_NOW)
+        return answerNow("Enough sources have been opened for this question.", true);
+      pending.set(event.toolCallId, { openKey: okey });
+      blocksInARow = 0;
+      return undefined;
+    }
+    if (SEARCH_TOOLS.includes(event.toolName)) {
+      const tool = event.toolName;
+      const field = QUERY_FIELD[tool as "lookup" | "kb_search"];
+      const raw = String(input[field] ?? "");
+      const book = tool === "kb_search" ? input.book : undefined;
+      if (searchesThisPrompt >= MAX_SEARCHES) return answerNow(`${MAX_SEARCHES} searches were already made for this question.`);
+      const dupOf = (q: string, b: unknown) => {
+        const n = normalize(q);
+        return mem[tool].some((e) => e.book === b && isNearDup(n, e.tokens, q, e.raw));
+      };
+      const start = (q: string, b: unknown) => {
+        const entry: Entry = { tokens: normalize(q), raw: q, book: b, titles: [] };
+        mem[tool].push(entry);
+        pending.set(event.toolCallId, { entry });
+        searchesThisPrompt += 1;
+        blocksInARow = 0;
+      };
+      if (!dupOf(raw, book)) {
+        start(raw, book);
+        return undefined;
+      }
+      // near-duplicate: rewrite it (max MAX_REPHRASES per prompt), else tell the model to answer
+      if (rephrasesThisPrompt < MAX_REPHRASES) {
+        rephrasesThisPrompt += 1;
+        const earlier = mem[tool].filter((e) => e.book === book || e.book === undefined).map((e) => e.raw);
+        const fresh = (q: string) => !dupOf(q, undefined) && normalize(q).size > 0;
+        const proposed = await proposeQueries(userPrompt, tool, earlier, ctx.signal);
+        let pick = pickCandidate(earlier, proposed.filter(fresh));
+        if (!pick && proposed.length === 0) {
+          const kw = keywordQuery(raw);
+          if (kw && fresh(kw)) pick = kw;
+        }
+        if (pick) {
+          rewrites.set(event.toolCallId, { original: raw, replacement: pick, earlier });
+          input[field] = pick;
+          delete input.scope;
+          delete input.book;
+          start(pick, undefined);
+          return undefined;
+        }
+      }
+      return answerNow(`"${raw}" was already searched and no new variation is possible.`);
+    }
+
+    // --- repeated identical calls ----------------------------------------------------------
+    const key = `${event.toolName} ${JSON.stringify(input)}`;
+    // "2>/dev/null", "2>&1" and "&>/dev/null" are not file writes (the old check treated them as mutations,
+    // so a model repeating `grep ... 2>/dev/null` 100 times was never stopped)
+    const bashCmd = String(input.command ?? "").replace(/\d*>&\d+|&>\s*\/dev\/null|\d*>\s*\/dev\/null/g, "");
+    const mutating =
+      event.toolName === "write" ||
+      event.toolName === "edit" ||
+      (event.toolName === "bash" && MUTATING_BASH.test(bashCmd));
+
+    const prev = seen.get(key);
+    const count = prev && prev.epoch === epoch ? prev.count + 1 : 1;
+    seen.set(key, { epoch, count });
+
+    if (count > REPEAT_LIMIT && !mutating) {
+      return block(
+        `loop-guard: you already made this exact ${event.toolName} call ${count - 1} times and nothing ` +
+          `has changed since, so the result would be identical. Do NOT repeat it. If a search finds ` +
+          `nothing, the thing you are looking for probably does not exist under that name: stop ` +
+          `searching for it, use what you already found, or say it is unverified.`,
+      );
+    }
+
+    blocksInARow = 0;
+    if (mutating) epoch += 1;
+    return undefined;
+  });
+
+  // --- cap any single tool result so one command cannot flood the 24K context ------------------
+  const MAX_RESULT = 8000;
+  pi.on("tool_result", async (event) => {
+    // search guard: remember result titles / opened pages, and say what was really searched after a rewrite
+    const pend = pending.get(event.toolCallId);
+    pending.delete(event.toolCallId);
+    let note = "";
+    if (pend) {
+      const txt = textOf(event.content as Array<{ type: string; text?: string }>);
+      const failedCard = event.isError || /^lookup failed/.test(txt) || (event as { details?: { tier?: string } }).details?.tier === "ERROR";
+      if (pend.entry) {
+        if (failedCard) { // a failed search does not count and must not make its retry a "duplicate"
+          const list = mem[event.toolName];
+          const k = list ? list.indexOf(pend.entry) : -1;
+          if (k >= 0) { list.splice(k, 1); searchesThisPrompt = Math.max(0, searchesThisPrompt - 1); }
+        } else pend.entry.titles = resultTitles(txt);
+      }
+      if (pend.openKey && !failedCard && txt.trim() !== "(no output)") opened.set(pend.openKey, txt);
+    }
+    const rw = rewrites.get(event.toolCallId);
+    if (rw) {
+      rewrites.delete(event.toolCallId);
+      note =
+        `[search-guard: "${rw.original}" was already searched; searched "${rw.replacement}" instead. ` +
+        `Earlier searches: ${rw.earlier.map((e) => `"${e}"`).join("; ")}]\n`;
+    }
+    if (event.toolName === "write" || event.toolName === "edit") callsSinceVerifyOk = -1; // new code: verify again
+    if (event.toolName === "verify") {
+      const out = ((event.content ?? []) as Array<{ type: string; text?: string }>).map((c) => c.text ?? "").join("\n");
+      if (/^(OK|PASS|VERIFIED|RAN: exit code 0)|verification is COMPLETE/m.test(out) && !/^FAIL/m.test(out)) callsSinceVerifyOk = 0;
+    }
+    let parts = (event.content ?? []) as Array<{ type: string; text?: string }>;
+    if (note) parts = [{ type: "text", text: note }, ...parts]; // note first, then the cap below keeps the total bounded
+    const total = parts.reduce((n, c) => n + (c.type === "text" ? (c.text ?? "").length : 0), 0);
+    if (total <= MAX_RESULT) return note ? { content: parts as never } : undefined;
+    const all = parts.filter((c) => c.type === "text").map((c) => c.text ?? "").join("\n");
+    const cut =
+      all.slice(0, 5000) +
+      `\n\n...[loop-guard: ${total - 6500} characters cut to protect your context; narrow the command with grep/head]...\n\n` +
+      all.slice(-1500);
+    return { content: [{ type: "text", text: cut }] };
+  });
+}

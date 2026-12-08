@@ -1,0 +1,16 @@
+{
+  "defaultProvider": "local",
+  "defaultModel": "qwen3.5-4b",
+  "defaultThinkingLevel": "medium",
+  "defaultTools": [
+    "+grep",
+    "+find",
+    "+ls"
+  ],
+  "compaction": {
+    "reserveTokens": 6144,
+    "keepRecentTokens": 10000
+  },
+  "lastChangelogVersion": "1.6.0",
+  "httpIdleTimeoutMs": 600000
+}

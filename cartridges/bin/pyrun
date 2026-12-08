@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# pyrun FILE.py: run a Python script with SymPy, mpmath, NumPy, SciPy, NetworkX, Z3, lcapy, pint available,
+# in the sandbox (no network, 60 s, 2 GB). Prints output (capped).
+set -uo pipefail
+f=${1:?usage: pyrun FILE.py}; [[ -f $f ]] || { echo "pyrun: no such file: $f"; exit 2; }
+W=$(mktemp -d "${TMPDIR:-/tmp}/pyrun.XXXXXX"); trap 'rm -rf "$W"' EXIT
+cp "$f" "$W/main.py"
+res=$("$(dirname "$0")/sandbox" -t 60 -m 2048 "$W" "$HOME/.local/share/cartridges/venv/bin/python" -I main.py "${@:2}" 2>&1); rc=$?
+echo "$res" | head -80; n=$(wc -l <<<"$res"); [[ $n -gt 80 ]] && echo "... ($n lines total, output truncated)"
+[[ $rc -eq 124 || $rc -eq 137 ]] && { echo "FAIL: timed out after 60 s"; exit 1; }
+[[ $rc -ne 0 ]] && { echo "FAIL: exit code $rc"; exit 1; }
+exit 0
