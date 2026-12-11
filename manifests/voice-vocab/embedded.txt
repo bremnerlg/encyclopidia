@@ -1,0 +1,12 @@
+# embedded: microcontrollers, buses, RTOS, firmware
+ESP32, ESP32-S3, ESP32-C3, ESP-IDF, Xtensa, RISC-V, ARM Cortex-M, Cortex-M4, STM32, AVR, ATmega, RP2040, nRF52, Arduino, PlatformIO, Zephyr, FreeRTOS
+microcontroller, firmware, bootloader, flash, EEPROM, SRAM, IRAM, DRAM, PSRAM, NVS, partition table, OTA, eFuse, JTAG, SWD, OpenOCD, GDB, menuconfig, Kconfig, sdkconfig
+GPIO, UART, USART, SPI, I2C, I2S, CAN bus, LIN, RS-485, RS-232, Modbus, USB, SDIO, MISO, MOSI, SCLK, chip select, SDA, SCL, baud, flow control, RTS, CTS, parity, stop bit
+PWM, LEDC, MCPWM, ADC, DAC, DMA, RMT, timer, prescaler, watchdog timer, brownout, deep sleep, light sleep, ULP coprocessor, RTC, real-time clock, wake-up
+interrupt, interrupt service routine, ISR, NVIC, interrupt latency, priority, preemption, critical section, spinlock, volatile, memory barrier, atomic, reentrant
+task, queues, semaphore, mutex, event group, task notification, xTaskCreate, vTaskDelay, xQueueSend, xQueueReceive, xSemaphoreTake, tick, scheduler, stack overflow, heap
+Wi-Fi, Bluetooth, BLE, GATT, MQTT, HTTP, WebSocket, TCP, UDP, lwIP, mDNS, SNTP, TLS, mbedTLS, ESP-NOW, Zigbee, Thread, Matter, LoRa, LoRaWAN
+accelerometer, gyroscope, magnetometer, IMU, MPU6050, BME280, DHT22, DS18B20, HC-SR04, ultrasonic, encoder, stepper motor, servo, NeoPixel, WS2812, OLED, SSD1306, e-paper
+shift register, 74HC595, level shifter, debounce, polling, edge-triggered, rising edge, falling edge, open-drain, push-pull, pull-up, strapping pins, boot mode
+hardware divider, FPU, MPU, MMU, cache, pipeline, instruction set, little-endian, big-endian, word alignment, linker script, memory map, register, peripheral, HAL, LL driver, CMSIS
+QEMU, idf.py, esptool, monitor, core dump, backtrace, panic handler, Guru Meditation, assert, logging, ESP_LOGI, ESP_ERROR_CHECK

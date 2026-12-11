@@ -1,0 +1,7 @@
+# medicine: clinical terms, drugs, anatomy
+tachycardia, bradycardia, arrhythmia, atrial fibrillation, ventricular, myocardial infarction, angina, hypertension, hypotension, electrocardiogram, ECG, echocardiogram, stent, beta blocker, ACE inhibitor, statin, anticoagulant, warfarin, heparin
+acetaminophen, paracetamol, ibuprofen, aspirin, naproxen, acetylcysteine, amoxicillin, penicillin, ciprofloxacin, metformin, insulin, levothyroxine, prednisone, corticosteroid, antihistamine, opioid, morphine, naloxone, epinephrine
+diagnosis, prognosis, symptom, syndrome, etiology, pathology, acute, chronic, benign, malignant, metastasis, carcinoma, lymphoma, leukemia, biopsy, oncology, chemotherapy, radiotherapy, immunotherapy
+anatomy, cardiovascular, respiratory, gastrointestinal, endocrine, renal, hepatic, pulmonary, cranial, thoracic, abdominal, lumbar, femur, tibia, humerus, clavicle, vertebra, cartilage, ligament, tendon
+pneumonia, bronchitis, asthma, COPD, tuberculosis, sepsis, influenza, diabetes mellitus, hypoglycemia, hyperglycemia, anemia, hemoglobin, platelets, thrombosis, embolism, stroke, aneurysm, edema, inflammation
+MRI, CT scan, ultrasound, X-ray, blood pressure, pulse oximetry, triage, intubation, ventilator, dialysis, anesthesia, sutures, vaccine, immunization, antibiotic resistance, pharmacokinetics, half-life, dosage, contraindication

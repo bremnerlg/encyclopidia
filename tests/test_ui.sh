@@ -10,3 +10,12 @@ t_ui_plain_prompts() { ENCY_PLAIN=1
 t_ui_whiptail_path() { stub whiptail 'echo "$@" >"$TMP/w"; echo chosen >&2; exit 0'
   ui_mode() { echo whiptail; }; eq "$(ui_menu p a a A 2>/dev/null)" chosen; has "$(cat "$TMP/w")" --menu; ui_yesno q y; ui_msg m; eq "$(ui_input p d 2>/dev/null)" chosen
   stub whiptail 'printf "x\ny\n" >&2'; eq "$(ui_checklist p x X on y Y on 2>/dev/null)" "x y "; }
+t_ui_radio_and_interactive() { ENCY_YES=1; eq "$(ui_radio p b a A b B)" b; ENCY_YES=0; ENCY_PLAIN=1; eq "$(echo a | ui_radio p b a A b B 2>/dev/null)" a
+  fails interactive; stub whiptail 'echo "$@" >"$TMP/w"; echo a >&2'; ui_mode() { echo whiptail; }
+  eq "$(ui_radio p b a A b B 2>/dev/null)" a; has "$(cat "$TMP/w")" "--radiolist p 22 78 12 a A off b B on"; }
+t_ensure_tui_offers_whiptail() { fake_root debian; stub sudo 'echo "$@" >>"$TMP/sudo"'; hide whiptail
+  ensure_tui; [ ! -f "$TMP/sudo" ]                                       # nobody at a terminal: nothing asked
+  interactive() { return 0; }; echo n | ensure_tui 2>/dev/null; [ ! -f "$TMP/sudo" ]
+  echo y | ensure_tui 2>/dev/null; has "$(cat "$TMP/sudo")" "apt-get update"; has "$(cat "$TMP/sudo")" "apt-get install -y whiptail"
+  fake_root arch; : >"$TMP/sudo"; echo | ensure_tui 2>/dev/null; has "$(cat "$TMP/sudo")" "pacman -S --needed --noconfirm libnewt"
+  ENCY_PLAIN=1; : >"$TMP/sudo"; ensure_tui; eq "$(cat "$TMP/sudo")" ""; }

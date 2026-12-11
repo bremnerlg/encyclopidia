@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Local model server: llama-server (CUDA) on :9931 running one profile from ~/.local/share/llm-models/profiles.
+# Local model server: llama-server on :9931 running one profile from ~/.local/share/llm-models/profiles, on the
+# llama.cpp build and device the installer chose (LLAMA_DIR, LLAMA_DEVICE in ~/.config/encyclopidia/env).
 # (Direct llama-server instead of the router: the router keeps generating after a client disconnects,
 #  which blocked the GPU for minutes after every Esc/timeout; llama-server stops within ~1 s.)
 #
@@ -19,6 +20,7 @@ PORT="${QWEN_PORT:-9931}"
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/qwen-server"
 PIDFILE="$STATE/pid"; LOG="$STATE/server.log"; PROFFILE="$STATE/profile"
 DEFAULT_PROFILE=core
+[[ -f "$PROFILES/core.conf" ]] || DEFAULT_PROFILE=$(ls "$PROFILES" 2>/dev/null | sed -n 's/\.conf$//p' | head -1 || true)
 mkdir -p "$STATE"
 
 server_pids() { pgrep -f "^$LLAMA_DIR/llama" || true; }
@@ -56,6 +58,7 @@ start() {
   prof="${prof:-$DEFAULT_PROFILE}"
   mapfile -t args < <(profile_args "$prof") || exit 1
   [[ ${#args[@]} -gt 0 ]] || exit 1
+  if [[ -n "${LLAMA_DEVICE:-}" ]] && ! printf '%s\n' "${args[@]}" | grep -qx -- '--device'; then args+=(--device "$LLAMA_DEVICE"); fi
   if running || [[ -n "$(server_pids)" ]]; then stop >/dev/null; fi
   if command -v ollama >/dev/null; then   # free VRAM held by Ollama models
     ollama ps 2>/dev/null | awk 'NR>1{print $1}' | xargs -r -n1 ollama stop 2>/dev/null || true
@@ -74,9 +77,9 @@ start() {
   for _ in $(seq 240); do
     if healthy; then echo "ready: $prof on http://127.0.0.1:$PORT (pid $(cat "$PIDFILE"))"; return; fi
     if ! running; then echo "server exited; see $LOG"; grep -E "error|failed" "$LOG" | grep -v '^\[' | tail -5; exit 1; fi
-    if grep -q -E "CUDA error|out of memory|failed to allocate" "$LOG" 2>/dev/null; then
+    if grep -q -E "CUDA error|out of memory|ErrorOutOfDeviceMemory|failed to allocate" "$LOG" 2>/dev/null; then
       echo "model crashed: not enough GPU memory. From $LOG:"
-      grep -E "CUDA error|out of memory|failed to allocate" "$LOG" | grep -v '^\[.*\] #' | head -4
+      grep -E "CUDA error|out of memory|ErrorOutOfDeviceMemory|failed to allocate" "$LOG" | grep -v '^\[.*\] #' | head -4
       echo "Programs using the GPU:"; gpu_apps
       echo "Fix: close GPU-heavy apps (Steam, browsers with hardware acceleration), or use a profile with less context."
       stop >/dev/null; exit 1

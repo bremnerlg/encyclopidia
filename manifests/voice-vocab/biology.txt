@@ -1,0 +1,11 @@
+# biology: cells, genetics, physiology, ecology
+mitochondria, chloroplast, ribosome, endoplasmic reticulum, Golgi apparatus, lysosome, nucleus, nucleolus, cytoplasm, cytoskeleton, cell membrane, phospholipid bilayer, vacuole, centriole, flagellum, cilia
+adenosine triphosphate, ATP, ADP, NADH, NADPH, FADH2, glycolysis, Krebs cycle, citric acid cycle, electron transport chain, oxidative phosphorylation, chemiosmosis, fermentation, cellular respiration
+photosynthesis, Calvin cycle, light-dependent reactions, photosystem, RuBisCO, stomata, transpiration, xylem, phloem, carbon dioxide, glucose, starch, cellulose
+DNA, RNA, messenger RNA, transfer RNA, ribosomal RNA, codon, anticodon, transcription, translation, replication, polymerase, helicase, ligase, primer, promoter, exon, intron, splicing, polypeptide, amino acid, protein folding
+CRISPR, Cas9, guide RNA, PCR, gel electrophoresis, plasmid, restriction enzyme, gene expression, epigenetics, methylation, mutation, allele, genotype, phenotype, homozygous, heterozygous, dominant, recessive, Mendelian
+mitosis, meiosis, chromosome, chromatid, centromere, prophase, metaphase, anaphase, telophase, cytokinesis, haploid, diploid, gamete, zygote, crossing over, apoptosis, stem cell
+enzyme, substrate, active site, enzyme kinetics, Michaelis-Menten, Km, Vmax, inhibitor, allosteric, cofactor, coenzyme, denaturation, hormone, receptor, ligand, signal transduction
+neuron, axon, dendrite, synapse, neurotransmitter, dopamine, serotonin, acetylcholine, action potential, myelin, hippocampus, cerebellum, cerebral cortex, homeostasis, insulin, glucagon, antibody, antigen, lymphocyte, T cell, B cell
+evolution, natural selection, speciation, phylogeny, taxonomy, Linnaeus, Darwin, genus, species, prokaryote, eukaryote, bacteria, archaea, virus, bacteriophage, fungi, protist, microbiome, ecosystem, biome, trophic level, symbiosis
+osmosis, diffusion, active transport, sodium-potassium pump, endocytosis, exocytosis, hypertonic, hypotonic, isotonic, lipid, carbohydrate, nucleotide, purine, pyrimidine, adenine, guanine, cytosine, thymine, uracil

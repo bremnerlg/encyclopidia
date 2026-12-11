@@ -1,0 +1,49 @@
+# domain	sentence	terms that must come out exactly (comma separated)
+electronics	Use a MOSFET with a low gate threshold so the microcontroller can switch the load directly.	MOSFET,gate threshold,microcontroller
+electronics	The op-amp is wired as a transimpedance amplifier with a ten kilohm feedback resistor.	op-amp,transimpedance,kilohm,feedback resistor
+electronics	Add a Schottky diode across the relay coil to clamp the flyback voltage.	Schottky,relay coil,flyback
+electronics	The buck converter runs at two megahertz and the inductor saturates above three amps.	buck converter,megahertz,inductor,saturates
+electronics	Measure the equivalent series resistance of the electrolytic capacitor before replacing it.	equivalent series resistance,electrolytic capacitor
+electronics	A Butterworth low-pass filter gives a maximally flat passband with no ripple.	Butterworth,low-pass,maximally flat,passband
+embedded	Configure the UART on the ESP32 for 115200 baud with hardware flow control.	UART,ESP32,baud,flow control
+embedded	The interrupt service routine must be marked volatile and kept in IRAM.	interrupt service routine,volatile,IRAM
+embedded	Use FreeRTOS queues to pass data between tasks instead of global variables.	FreeRTOS,queues
+embedded	The SPI bus clocks the shift register while the I2C bus talks to the accelerometer.	SPI,shift register,I2C,accelerometer
+embedded	Enable the watchdog timer and reset it from the main loop every hundred milliseconds.	watchdog timer,milliseconds
+embedded	The RISC-V core has no hardware divider, so the compiler emits a call to a software routine.	RISC-V,hardware divider,compiler
+embedded	Read the ADC with DMA so the CPU is free during the conversion.	ADC,DMA,CPU
+computing	Write a C function that adds two saturated sixteen bit integers without overflow.	saturated,integers,overflow
+computing	The hash map uses open addressing with linear probing and a load factor of three quarters.	hash map,open addressing,linear probing,load factor
+computing	Recursion depth grows logarithmically for a balanced binary search tree.	Recursion,logarithmically,binary search tree
+computing	The mutex prevents a race condition, but the semaphore could deadlock under priority inversion.	mutex,race condition,semaphore,deadlock,priority inversion
+chemistry	Titrate the acetic acid with sodium hydroxide using phenolphthalein as the indicator.	acetic acid,sodium hydroxide,phenolphthalein
+chemistry	The enthalpy of the exothermic reaction is negative and the Gibbs free energy decides spontaneity.	enthalpy,exothermic,Gibbs free energy,spontaneity
+chemistry	Benzene undergoes electrophilic aromatic substitution rather than addition.	Benzene,electrophilic aromatic substitution
+chemistry	The stoichiometry shows two moles of hydrogen react with one mole of oxygen.	stoichiometry,moles,hydrogen,oxygen
+chemistry	Le Chatelier's principle predicts the equilibrium shifts toward fewer gas molecules.	Le Chatelier's principle,equilibrium
+chemistry	Chromatography separates the chlorophyll pigments by their polarity.	Chromatography,chlorophyll,polarity
+biology	Mitochondria produce adenosine triphosphate through oxidative phosphorylation.	Mitochondria,adenosine triphosphate,oxidative phosphorylation
+biology	The ribosome translates messenger RNA into a polypeptide chain.	ribosome,messenger RNA,polypeptide
+biology	Photosynthesis in the chloroplast fixes carbon dioxide through the Calvin cycle.	Photosynthesis,chloroplast,carbon dioxide,Calvin cycle
+biology	CRISPR uses the Cas9 enzyme to cut DNA at a sequence matched by guide RNA.	CRISPR,Cas9,enzyme,DNA,guide RNA
+biology	Enzyme kinetics follow the Michaelis-Menten equation until the substrate saturates.	Enzyme kinetics,Michaelis-Menten,substrate
+biology	Meiosis halves the chromosome number, while mitosis keeps it constant.	Meiosis,chromosome,mitosis
+medicine	The patient has tachycardia and hypertension after the beta blocker was stopped.	tachycardia,hypertension,beta blocker
+medicine	Acetaminophen overdose damages the liver, and the antidote is acetylcysteine.	Acetaminophen,acetylcysteine
+medicine	An electrocardiogram showed atrial fibrillation with a rapid ventricular response.	electrocardiogram,atrial fibrillation,ventricular
+physics	The Schrödinger equation describes how the wave function evolves in time.	Schrödinger equation,wave function
+physics	Maxwell's equations predict that electromagnetic waves travel at the speed of light.	Maxwell's equations,electromagnetic
+physics	Angular momentum is conserved because the net torque on the system is zero.	Angular momentum,conserved,torque
+physics	The photoelectric effect shows that light arrives in quanta called photons.	photoelectric effect,quanta,photons
+physics	Entropy never decreases in an isolated system according to the second law of thermodynamics.	Entropy,isolated system,thermodynamics
+physics	The Doppler shift of the hydrogen spectral lines gives the galaxy's radial velocity.	Doppler shift,spectral lines,radial velocity
+maths	The eigenvalues of a symmetric matrix are real and its eigenvectors are orthogonal.	eigenvalues,symmetric matrix,eigenvectors,orthogonal
+maths	Take the Fourier transform, multiply by the transfer function, then invert it.	Fourier transform,transfer function
+maths	The Laplace transform turns the differential equation into an algebraic one.	Laplace transform,differential equation,algebraic
+maths	Newton-Raphson iteration converges quadratically near a simple root.	Newton-Raphson,converges quadratically
+maths	The integral of the Gaussian over the whole real line equals the square root of pi.	integral,Gaussian,square root of pi
+maths	A Taylor series approximates the function with a polynomial around the point.	Taylor series,polynomial
+earth	Tectonic plates move a few centimetres a year and subduction zones cause earthquakes.	Tectonic plates,subduction,earthquakes
+earth	Igneous rock such as basalt forms when magma cools quickly at the surface.	Igneous,basalt,magma
+astronomy	A neutron star forms when a massive star's core collapses after a supernova.	neutron star,supernova
+astronomy	The Hertzsprung-Russell diagram plots luminosity against surface temperature.	Hertzsprung-Russell diagram,luminosity

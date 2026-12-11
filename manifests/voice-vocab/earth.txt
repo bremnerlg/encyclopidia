@@ -1,0 +1,5 @@
+# earth: earth sciences, geology, climate, weather
+tectonic plates, plate tectonics, subduction, continental drift, mid-ocean ridge, fault line, earthquakes, seismic waves, epicenter, Richter scale, magnitude, tsunami, volcano, magma, lava, caldera
+igneous, sedimentary, metamorphic, basalt, granite, obsidian, limestone, sandstone, shale, marble, quartz, feldspar, mica, mineral, crystal, erosion, weathering, sediment, stratigraphy, fossil
+atmosphere, troposphere, stratosphere, ozone layer, greenhouse effect, carbon cycle, climate change, precipitation, humidity, barometric pressure, cumulonimbus, cyclone, hurricane, monsoon, jet stream, El Niño
+aquifer, groundwater, watershed, glacier, permafrost, tundra, biome, latitude, longitude, topography, geomorphology, hydrology, oceanography, salinity, thermohaline circulation

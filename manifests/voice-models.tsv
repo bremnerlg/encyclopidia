@@ -1,0 +1,5 @@
+# id	file	url	sha256	size_mib	note   (whisper.cpp speech recognition models, English only, q8_0)
+tiny	ggml-tiny.en-q8_0.bin	https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en-q8_0.bin	5bc2b3860aa151a4c6e7bb095e1fcce7cf12c7b020ca08dcec0c6d018bb7dd94	42	fastest, for weak CPUs
+base	ggml-base.en-q8_0.bin	https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en-q8_0.bin	a4d4a0768075e13cfd7e19df3ae2dbc4a68d37d36a7dad45e8410c9a34f8c87e	78	about 1 s per sentence on 8 cores (default)
+small	ggml-small.en-q8_0.bin	https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en-q8_0.bin	67a179f608ea6114bd3fdb9060e762b588a3fb3bd00c4387971be4d177958067	252	most accurate, about 3x slower
+vad	ggml-silero-v6.2.0.bin	https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v6.2.0.bin	2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987	1	Silero voice activity detection (always installed with whisper.cpp; not a choice)

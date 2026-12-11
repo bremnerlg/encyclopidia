@@ -1,0 +1,16 @@
+# electronics: components, circuits, measurements
+op-amp, MOSFET, BJT, JFET, IGBT, Schottky, Zener, TVS diode, LED, photodiode, phototransistor, optocoupler, thyristor, triac, varistor, thermistor, NTC, PTC
+kilohm, megohm, milliohm, microfarad, nanofarad, picofarad, millihenry, microhenry, millivolt, microvolt, milliamp, microamp, megahertz, kilohertz, gigahertz, decibel, dBm, dBV
+resistor, capacitor, inductor, transformer, ferrite bead, crystal oscillator, resonator, potentiometer, trimpot, rheostat, relay coil, solenoid, reed switch
+electrolytic capacitor, tantalum, ceramic capacitor, MLCC, X7R, C0G, NP0, supercapacitor, equivalent series resistance, ESR, ESL, dielectric, leakage current
+transimpedance, transconductance, instrumentation amplifier, differential amplifier, comparator, Schmitt trigger, voltage follower, buffer, integrator, differentiator
+inverting, non-inverting, gain bandwidth product, slew rate, input offset voltage, bias current, common-mode rejection, CMRR, PSRR, rail-to-rail, open-loop gain
+feedback resistor, negative feedback, positive feedback, phase margin, Bode plot, Nyquist, pole, zero, compensation, oscillation, hysteresis
+low-pass, high-pass, band-pass, notch filter, Butterworth, Chebyshev, Bessel, Sallen-Key, cutoff frequency, roll-off, passband, stopband, ripple, maximally flat, RC filter, LC filter
+buck converter, boost converter, buck-boost, flyback, forward converter, SEPIC, LDO, linear regulator, switching regulator, charge pump, inductor current, saturates, duty cycle, PWM, dead time
+gate threshold, gate driver, bootstrap, half-bridge, H-bridge, freewheeling diode, snubber, clamp, back EMF, inrush current, soft start, current sense, shunt resistor
+Kirchhoff, Ohm's law, Thevenin, Norton, superposition, impedance, reactance, admittance, susceptance, phasor, RMS, peak-to-peak, power factor, quality factor
+oscilloscope, multimeter, logic analyzer, spectrum analyzer, function generator, LTspice, ngspice, SPICE, netlist, breadboard, PCB, footprint, schematic, KiCad, Gerber, via, ground plane
+ADC, DAC, sigma-delta, successive approximation, SAR, ENOB, quantization noise, aliasing, anti-aliasing, sample-and-hold, reference voltage, LSB, MSB
+BNC, SMA, XLR, USB-C, JST, Molex, crimp, solder, flux, reflow, through-hole, SMD, QFN, BGA, SOIC, TSSOP
+555 timer, astable, monostable, bistable, flip-flop, latch, multiplexer, demultiplexer, decoder, encoder, CMOS, TTL, pull-up resistor, pull-down resistor, open-drain, tri-state

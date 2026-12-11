@@ -1,0 +1,10 @@
+# name	espeak_voice	speed	pitch	sox_fx	description
+# espeak_voice: language+variant (espeak-ng --voices=variant lists variants); sox_fx "-" = none; ency-voice presets --check renders each.
+# Variants and effects were picked so that whisper (a stand-in for a listener) still understands them; "vol" leaves headroom against clipping.
+robot	en+robosoft8	165	40	-	classic speech synthesizer (default)
+klatt	en+klatt4	165	45	-	1980s formant synthesizer, DECtalk style
+unirobot	en+UniRobot	150	50	-	flat-pitched sci-fi robot
+droid	en+robosoft3	175	85	vol 0.7 flanger 0 1 0 50 0.4 sine	high and wobbly droid
+hal	en+m3	135	25	vol 0.7 pitch -150 reverb 30	slow, calm ship computer
+dalek	en+robosoft8	150	30	vol 0.6 overdrive 6 synth sine amod 30 50	ring-modulated, harsh
+c64	en+robosoft3	160	50	vol 0.7 rate 8000	lo-fi 8-bit computer

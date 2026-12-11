@@ -2,83 +2,251 @@
 # steps: each step_X is idempotent; install_all runs them in order and records progress in $ENCY_STATE.
 # Layout matches the original machine, so every script works unchanged:
 #   ~/.local/share/cartridges  ~/.pi/agent  ~/.local/bin  ~/.local/share/llm-models  ~/.local/opt/llama.cpp-TAG
+#   voice (optional): ~/.local/opt/whisper.cpp-TAG  ~/.local/share/llm-models/whisper  ~/.local/share/ency-voice
 ENCY_HOME=${ENCY_HOME:-$HOME}
 ENCY_STATE=${ENCY_STATE:-$ENCY_HOME/.local/state/encyclopidia/state}
 ENCY_ENV=${ENCY_ENV:-$ENCY_HOME/.config/encyclopidia/env}
-STEPS="packages files llama models node_pi python kiwix lookup verify"
+STEPS="packages files llama models node_pi python kiwix lookup voice verify"
 
 models_dir() { echo "$ENCY_HOME/.local/share/llm-models"; }
 llama_dir()  { echo "$ENCY_HOME/.local/opt/llama.cpp-$LLAMA_TAG/$1/llama-$LLAMA_TAG"; }
-cfg()        { kv_get "$ENCY_CONFIG" "$1"; }
+whisper_dir() { echo "$ENCY_HOME/.local/opt/whisper.cpp-$WHISPER_TAG"; }
+# cfg KEY: an answer. "auto" (for GPU, GPU_VENDOR, GPU_KIND, BACKEND, VRAM_MIB and SLOT_*) means "what suits this
+# machine", so one answers file can be reused on different hardware.
+cfg() {
+  local v; v=$(kv_get "$ENCY_CONFIG" "$1")
+  if [ "$v" = auto ]; then v=$(cfg_auto "$1"); fi
+  printf '%s\n' "$v"
+}
 
-step_done()  { [ "$(kv_get "$ENCY_STATE" "step_$1")" = done ]; }
-mark_done()  { [ "$ENCY_DRY_RUN" = 1 ] || kv_set "$ENCY_STATE" "step_$1" done; }
+# cfg_auto KEY: the value the wizard would suggest on this machine
+cfg_auto() {
+  local best addr ven kind vram cc _
+  best=$(gpu_list | sed -n 1p)
+  IFS=$'\t' read -r addr ven kind vram cc _ <<<"${best:-cpu	-	cpu	0	-	}"
+  case "$1" in
+    GPU) echo "$addr" ;;
+    GPU_VENDOR) echo "$ven" ;;
+    GPU_KIND) echo "$kind" ;;
+    BACKEND) gpu_backend "$kind" "$cc" ;;
+    VRAM_MIB) gpu_budget "$kind" "$vram" "$(ram_mib)" ;;
+    SLOT_*) default_for "${1#SLOT_}" "$(cfg VRAM_MIB)" "$(ram_mib)" ;;
+    *) echo auto ;;
+  esac
+}
+
+# step_stamp STEP: what a finished step records. Steps that depend on answers also record those answers (and the
+# voice step a checksum of the repo's voice files), so changing an answer or updating the repo redoes the step.
+step_stamp() {
+  case "$1" in
+    packages) echo "done:$(cfg PACKAGES):$(cfg VOICE):$(cfg GPU_VENDOR):$(cfg BACKEND)" ;;
+    llama) echo "done:$(cfg BACKEND):$(cfg GPU)" ;;
+    models) echo "done:$(cfg VRAM_MIB):$(cfg SLOT_core):$(cfg SLOT_fast):$(cfg SLOT_abl):$(cfg SLOT_uabl)" ;;
+    voice) echo "done:$(cfg VOICE):$(cfg VOICE_DICTATION):$(cfg VOICE_SPEAK):$(cfg VOICE_PRESETS):$(cfg VOICE_PRESET):$(cfg VOICE_DOMAINS):$(cfg VOICE_MODEL):$(cfg VOICE_STT):$(cat \
+      "$ENCY_REPO"/pi-agent/extensions/voice/* "$ENCY_REPO/bin/ency-voice" "$ENCY_REPO"/manifests/voice* "$ENCY_REPO"/manifests/voice-vocab/* 2>/dev/null | cksum | cut -d' ' -f1)" ;;
+    *) echo done ;;
+  esac
+}
+step_done()  { [ "$(kv_get "$ENCY_STATE" "step_$1")" = "$(step_stamp "$1")" ]; }
+mark_done()  { [ "$ENCY_DRY_RUN" = 1 ] || kv_set "$ENCY_STATE" "step_$1" "$(step_stamp "$1")"; }
 
 step_packages() {
   [ "$(cfg PACKAGES)" = yes ] || { log "skipping system packages (PACKAGES != yes)"; return 0; }
   local fam cmd; fam=$(os_family); cmd=$(pkg_cmd "$fam") || die "unknown distro: install the packages in manifests/packages.tsv by hand"
-  [ "$fam" = debian ] && run sudo apt-get update
+  pkg_prepare "$fam" sudo || return 1
+  local voice="" gpu=""; [ "$(cfg VOICE)" = yes ] && voice=$(pkg_list "$fam" voice-packages.tsv)
+  [ "$(cfg BACKEND)" = vulkan ] && gpu=$(gpu_packages "$fam" "$(cfg GPU_VENDOR)")
   # shellcheck disable=SC2086
-  run sudo $cmd $(pkg_list "$fam")
+  run sudo $cmd $(pkg_list "$fam") $voice $gpu
 }
 
-# copy_tree SRC DEST: copy a repo folder into place without touching runtime data already there
+# gpu_packages FAMILY VENDOR: the Vulkan loader and driver for that GPU (manifests/gpu-packages.tsv); the NVIDIA
+# driver itself is never installed here, because it has to match the kernel
+gpu_packages() { awk -F'\t' -v f="$1" -v v="${2:-none}" '!/^#/ && $1 == f && $2 == v { print $3 }' "$ENCY_REPO/manifests/gpu-packages.tsv"; }
+
+# copy_tree SRC DEST: copy a repo folder into place without touching runtime data already there.
+# --remove-destination replaces an existing symlink instead of writing through it (a shared ~/.agents
+# AGENTS.md linked into ~/.pi/agent must never be overwritten by the Pi copy).
 copy_tree() {
   run mkdir -p "$2"
-  run cp -a "$1/." "$2/"
+  run cp -a --remove-destination "$1/." "$2/"
 }
 
 step_files() {
   copy_tree "$ENCY_REPO/cartridges" "$ENCY_HOME/.local/share/cartridges"
   copy_tree "$ENCY_REPO/pi-agent" "$ENCY_HOME/.pi/agent"          # auth.json and sessions/ are never in the repo
   copy_tree "$ENCY_REPO/bin" "$ENCY_HOME/.local/bin"
+  [ "$(cfg VOICE)" = yes ] || remove_voice_files
+  pi_models
   write_env
+}
+
+# remove_voice_files: voice off means Pi has no voice extension (no voice keys) and there is no ency-voice
+remove_voice_files() {
+  local ext="$ENCY_HOME/.pi/agent/extensions/voice" bin="$ENCY_HOME/.local/bin/ency-voice"
+  if [ -e "$ext" ] || [ -e "$bin" ]; then run rm -rf "$ext" "$bin" || return 1; log "voice is off: no voice extension in Pi"; fi
+  return 0
 }
 
 write_env() {
   [ "$ENCY_DRY_RUN" = 1 ] && { log "[dry-run] write $ENCY_ENV"; return 0; }
   mkdir -p "$(dirname "$ENCY_ENV")"
-  cat >"$ENCY_ENV" <<ENV
-# written by EncycloPIdia install.sh
-LLAMA_DIR="$(llama_dir "$(cfg BACKEND)")"
-LOOKUP_BOOKS="$(cfg DATA_DIR)"
-export LLAMA_DIR LOOKUP_BOOKS
-ENV
+  {
+    printf '# written by EncycloPIdia install.sh\n'
+    printf 'LLAMA_DIR="%s"\nLLAMA_DEVICE="%s"\nLOOKUP_BOOKS="%s"\nexport LLAMA_DIR LLAMA_DEVICE LOOKUP_BOOKS\n' \
+      "$(llama_dir "$(llama_backend)")" "$(kv_get "$ENCY_STATE" llama_device)" "$(cfg DATA_DIR)"
+    if [ "$(cfg VOICE)" = yes ]; then
+      local stt; stt=$(cfg VOICE_STT); [ "$(voice_feature dictation)" = yes ] || stt=none
+      printf 'VOICE_STT="%s"\nVOICE_WHISPER_DIR="%s"\nVOICE_MODEL="%s"\nVOICE_VAD="%s"\nVOICE_PRESET="%s"\nVOICE_DEFAULT="%s"\nVOICE_DOMAINS="%s"\n' \
+        "${stt:-auto}" "$(whisper_dir)" "$(voice_model_path)" "$(models_dir)/whisper/$(voice_model_field vad 2)" \
+        "$(voice_default_preset)" "$([ "$(voice_feature speak)" = yes ] && echo on || echo off)" "$(voice_domains)"
+      printf 'export VOICE_STT VOICE_WHISPER_DIR VOICE_MODEL VOICE_VAD VOICE_PRESET VOICE_DEFAULT VOICE_DOMAINS\n'
+    fi
+  } >"$ENCY_ENV"
 }
 
-# llama_asset_url TAG BACKEND: prebuilt Linux x64 asset from the GitHub release (cpu | vulkan), empty if none
-llama_asset_url() {
-  local pat; [ "$2" = vulkan ] && pat='ubuntu-vulkan-x64' || pat='ubuntu-x64'
-  curl -fsL --max-time 60 "https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/$1" 2>/dev/null \
-    | grep -oE '"browser_download_url": *"[^"]+"' | cut -d'"' -f4 | grep -E "bin-$pat\.(zip|tar\.gz)$" | head -n1
+# voice_model_field ID COLUMN(1-based): from manifests/voice-models.tsv (id file url sha256 size_mib note)
+voice_model_field() { awk -F'\t' -v id="$1" -v c="$2" '!/^#/ && $1 == id { print $c; exit }' "$ENCY_REPO/manifests/voice-models.tsv"; }
+# voice_feature dictation|speak: yes or no. With VOICE=yes, a missing VOICE_DICTATION or VOICE_SPEAK means yes.
+voice_feature() {
+  local k v; [ "$1" = dictation ] && k=VOICE_DICTATION || k=VOICE_SPEAK
+  [ "$(cfg VOICE)" = yes ] || { echo no; return; }
+  v=$(cfg "$k"); echo "${v:-yes}"
+}
+# voice_domains: the subjects dictation expects when the conversation gives no hint (manifests/voice-vocab/*.txt)
+voice_domains() { local d; d=$(cfg VOICE_DOMAINS); echo "${d:-electronics embedded computing}"; }
+# voice_default_preset: the chosen default voice, else the first chosen one, else robot
+voice_default_preset() { local p; p=$(cfg VOICE_PRESET); [ -n "$p" ] || p=$(cfg VOICE_PRESETS); p=${p%% *}; echo "${p:-robot}"; }
+# voice_model_path: where the chosen speech recognition model lives (default: base)
+voice_model_path() { local id; id=$(cfg VOICE_MODEL); echo "$(models_dir)/whisper/$(voice_model_field "${id:-base}" 2)"; }
+
+# Backends: cuda13 | cuda12 (prebuilt CUDA builds that bring their own CUDA runtime; they need only the NVIDIA
+# driver) | cuda (built from source with the CUDA toolkit) | vulkan (NVIDIA, Intel, AMD) | cpu.
+
+# gpu_backend KIND [CC]: the best llama.cpp build for a device from gpu_list. CUDA 13 needs a driver for CUDA 13 and
+# compute capability 7.5 (Turing) or newer; CUDA 12 runs back to 5.0 (Maxwell). Everything else uses Vulkan.
+gpu_backend() {
+  local kind=$1 cc=${2:--} cu a; a=$(arch)
+  case "$kind" in
+    nvidia)
+      if [ "$cc" != - ]; then
+        cu=$(nvidia_cuda_major); cu=${cu:-0}
+        if [ "$cu" -ge 13 ] && ver_ge "$cc" 7.5 && llama_asset cuda13 "$a" >/dev/null; then echo cuda13; return; fi
+        if [ "$cu" -ge 12 ] && ver_ge "$cc" 5.0 && llama_asset cuda12 "$a" >/dev/null; then echo cuda12; return; fi
+        if have nvcc; then echo cuda; return; fi
+      fi
+      echo vulkan ;;
+    igpu|arc|amd) echo vulkan ;;
+    *) echo cpu ;;
+  esac
 }
 
-step_llama() {
-  local be dir url tmp src; be=$(cfg BACKEND); dir=$(llama_dir "$be")
-  [ -x "$dir/llama-server" ] && { log "ok: llama.cpp $LLAMA_TAG ($be)"; return 0; }
-  tmp="$ENCY_HOME/.cache/encyclopidia"; run mkdir -p "$tmp" "$dir"
-  url=""; [ "$be" = cuda ] || [ "$(arch)" != x86_64 ] || url=$(llama_asset_url "$LLAMA_TAG" "$be")
-  if [ -n "$url" ]; then
-    fetch "$url" "$tmp/$(basename "$url")"
-    run rm -rf "$tmp/llama-x"; run mkdir -p "$tmp/llama-x"
-    case "$url" in *.zip) run unzip -qo "$tmp/$(basename "$url")" -d "$tmp/llama-x" ;; *) run tar -xzf "$tmp/$(basename "$url")" -C "$tmp/llama-x" ;; esac
+# backend_label BACKEND: how the wizard names it
+backend_label() {
+  case "$1" in cuda13) echo "CUDA 13" ;; cuda12) echo "CUDA 12" ;; cuda) echo "CUDA, built here" ;; vulkan) echo Vulkan ;; *) echo CPU ;; esac
+}
+
+# llama_asset FLAVOR ARCH: "file sha256 runtime_file runtime_sha256" of the pinned prebuilt build in
+# manifests/llama-assets.tsv; fails when there is none (and always on musl, where glibc builds cannot run)
+llama_asset() {
+  is_musl && return 1
+  awk -F'\t' -v f="$1" -v a="$2" '!/^#/ && $1 == f && $2 == a { print $3, $4, $5, $6; found = 1; exit } END { exit !found }' \
+    "$ENCY_REPO/manifests/llama-assets.tsv"
+}
+
+# backend_chain BACKEND: that backend, then what to fall back to when it cannot run here
+backend_chain() { case "$1" in cuda*) echo "$1 vulkan cpu" ;; vulkan) echo "vulkan cpu" ;; *) echo cpu ;; esac; }
+
+# llama_backend: the backend actually installed (step_llama may have fallen back), else the chosen one
+llama_backend() { local b; b=$(kv_get "$ENCY_STATE" llama_backend); echo "${b:-$(cfg BACKEND)}"; }
+
+# llama_runnable DIR: llama-server starts (no missing libraries)
+llama_runnable() { LD_LIBRARY_PATH="$1" "$1/llama-server" --version >/dev/null 2>&1; }
+
+# llama_install BACKEND: llama.cpp $LLAMA_TAG in llama_dir BACKEND: the pinned prebuilt build (checked by sha256)
+# when there is one for this machine and it runs, else built from source
+llama_install() {
+  local be=$1 dir tmp a file sha rt rtsha d
+  dir=$(llama_dir "$be"); tmp="$ENCY_HOME/.cache/encyclopidia"
+  if [ -x "$dir/llama-server" ] && llama_runnable "$dir"; then log "ok: llama.cpp $LLAMA_TAG ($be)"; return 0; fi
+  run mkdir -p "$tmp" "$dir" || return 1
+  if a=$(llama_asset "$be" "$(arch)"); then
+    read -r file sha rt rtsha <<<"$a"
+    fetch "https://github.com/ggml-org/llama.cpp/releases/download/$LLAMA_TAG/$file" "$tmp/$file" "$sha"
+    [ "$rt" = - ] || fetch "https://github.com/ggml-org/llama.cpp/releases/download/$LLAMA_TAG/$rt" "$tmp/$rt" "$rtsha"
+    run rm -rf "$tmp/llama-x" || return 1
+    run mkdir -p "$tmp/llama-x" || return 1
+    run tar -xzf "$tmp/$file" -C "$tmp/llama-x" || return 1
+    if [ "$rt" != - ]; then run tar -xzf "$tmp/$rt" -C "$tmp/llama-x" || return 1; fi
     [ "$ENCY_DRY_RUN" = 1 ] && return 0
-    src=$(dirname "$(find "$tmp/llama-x" -name llama-server -type f | head -n1)")
-    cp -a "$src/." "$dir/"
-  else
-    local flag=""; [ "$be" = cuda ] && flag="-DGGML_CUDA=ON"; [ "$be" = vulkan ] && flag="-DGGML_VULKAN=ON"
-    [ -d "$tmp/llama.cpp" ] || run git clone --depth 1 --branch "$LLAMA_TAG" https://github.com/ggml-org/llama.cpp "$tmp/llama.cpp"
-    run cmake -S "$tmp/llama.cpp" -B "$tmp/llama.cpp/build" -DCMAKE_BUILD_TYPE=Release $flag
-    run cmake --build "$tmp/llama.cpp/build" -j "$(nproc 2>/dev/null || echo 2)" --target llama-server llama-cli
-    run cp -a "$tmp/llama.cpp/build/bin/." "$dir/"
+    # the programs and the CUDA runtime unpack into folders of their own; both belong next to llama-server
+    d=$(find "$tmp/llama-x" -name llama-server -type f | head -n1)
+    for d in "$tmp/llama-x" "$tmp/llama-x"/*/ ${d:+"$(dirname "$d")"}; do find "$d" -maxdepth 1 ! -type d -exec cp -a {} "$dir/" \; ; done
+    rm -rf "$tmp/llama-x"
+    llama_runnable "$dir" && return 0
+    warn "the prebuilt llama.cpp ($be) cannot run here (missing: $(LD_LIBRARY_PATH="$dir" ldd "$dir/llama-server" 2>/dev/null \
+      | awk '/not found/ { printf "%s ", $1 }')); building it from source"
   fi
+  llama_build "$be" "$dir"
+}
+
+# llama_build BACKEND DIR: build llama-server from source (CUDA needs nvcc; Vulkan needs the Vulkan headers and glslc)
+llama_build() {
+  local be=$1 dir=$2 src="$ENCY_HOME/.cache/encyclopidia/llama.cpp" flag=""
+  case "$be" in
+    cuda*) have nvcc || { warn "building llama.cpp for CUDA needs the CUDA toolkit (nvcc)"; return 1; }; flag=-DGGML_CUDA=ON ;;
+    vulkan) flag=-DGGML_VULKAN=ON ;;
+  esac
+  [ -d "$src" ] || run git clone --depth 1 --branch "$LLAMA_TAG" https://github.com/ggml-org/llama.cpp "$src" || return 1
+  run cmake -S "$src" -B "$src/build-$be" -DCMAKE_BUILD_TYPE=Release -DLLAMA_BUILD_TESTS=OFF $flag || return 1
+  run cmake --build "$src/build-$be" -j "$(cpu_cores)" --target llama-server llama-cli || return 1
+  run cp -a "$src/build-$be/bin/." "$dir/" || return 1
+  [ "$ENCY_DRY_RUN" = 1 ] || llama_runnable "$dir"
+}
+
+# llama_device DIR BACKEND VENDOR KIND: the llama.cpp device name (CUDA0, Vulkan1, ...) of the chosen GPU, from
+# llama-server --list-devices; fails when llama.cpp cannot see it. A built-in GPU is the smallest match, a card the
+# largest, so a laptop with both gets the one that was chosen.
+llama_device() {
+  local re small=0
+  [ "$2" = cpu ] && return 0
+  case "$3" in nvidia) re='NVIDIA|GeForce|Quadro|Tesla|RTX' ;; intel) re='Intel' ;; amd) re='AMD|Radeon' ;; *) re='.' ;; esac
+  [ "$4" = igpu ] && small=1
+  LD_LIBRARY_PATH="$1" "$1/llama-server" --list-devices 2>/dev/null | awk -v re="$re" -v small="$small" '
+    /^ *[A-Za-z]+[0-9]+: / && $0 ~ re {
+      d = $1; sub(/:$/, "", d); m = 0
+      if (match($0, /\([0-9]+ MiB/)) m = substr($0, RSTART + 1, RLENGTH - 5) + 0
+      if (best == "" || (small ? m < bm : m > bm)) { best = d; bm = m }
+    }
+    END { if (best == "") exit 1; print best }'
+}
+
+# step_llama: install the chosen backend and check that it sees the chosen GPU. If it cannot run or cannot see the
+# GPU (no driver), fall back along backend_chain, and record what was installed so env and the server use it.
+step_llama() {
+  local be b dev
+  be=$(cfg BACKEND)
+  for b in $(backend_chain "$be"); do
+    dev=""
+    [ "$b" = "$be" ] || warn "trying llama.cpp with $(backend_label "$b") instead"
+    llama_install "$b" || continue
+    if [ "$ENCY_DRY_RUN" != 1 ] && ! dev=$(llama_device "$(llama_dir "$b")" "$b" "$(cfg GPU_VENDOR)" "$(cfg GPU_KIND)"); then
+      warn "llama.cpp ($(backend_label "$b")) cannot see the GPU; check its driver (docs/INSTALL.md, GPU drivers)"
+      continue
+    fi
+    if [ "$ENCY_DRY_RUN" != 1 ]; then kv_set "$ENCY_STATE" llama_backend "$b"; kv_set "$ENCY_STATE" llama_device "$dev"; fi
+    write_env
+    log "llama.cpp $LLAMA_TAG: $(backend_label "$b")${dev:+ on $dev}"
+    return 0
+  done
+  return 1
 }
 
 # slot_model SLOT: model id chosen for a picker slot ("" when skipped)
 slot_model() { local m; m=$(cfg "SLOT_$1"); [ "$m" = skip ] && m=""; echo "$m"; }
 
 step_models() {
-  local md slot id vram; md=$(models_dir); vram=$(cfg VRAM_MIB); vram=${vram:-0}
+  local md slot id vram f u s; md=$(models_dir); vram=$(cfg VRAM_MIB); vram=${vram:-0}
   run mkdir -p "$md/profiles" "$md/lookup"
   while IFS=$'\t' read -r f u s; do fetch "$u" "$md/lookup/$f" "$s"; done < <(grep -v '^#' "$ENCY_REPO/manifests/lookup-models.tsv")
   for slot in core fast abl uabl; do
@@ -87,6 +255,42 @@ step_models() {
     if [ "$ENCY_DRY_RUN" = 1 ]; then log "[dry-run] render profile $slot from $id"
     else render_profile "$id" "$slot" "$vram" "$md" >"$md/profiles/$slot.conf"; fi
   done
+  pi_models
+}
+
+# pi_models: Pi's /model picker lists only the assistants that have a model, each with its profile's context size, and
+# its default is the first of them. Leaves Pi's files alone until a profile exists.
+pi_models() {
+  local md slot pairs=() ctx dir="$ENCY_HOME/.pi/agent"
+  md=$(models_dir)
+  for slot in core fast abl uabl; do
+    [ -f "$md/profiles/$slot.conf" ] || continue
+    ctx=$(awk '$1 == "ctx-size" { print $2; exit }' "$md/profiles/$slot.conf"); pairs+=("$slot=${ctx:-8192}")
+  done
+  [ ${#pairs[@]} -gt 0 ] || return 0
+  [ "$ENCY_DRY_RUN" = 1 ] && { log "[dry-run] Pi models: ${pairs[*]}"; return 0; }
+  [ -f "$dir/models.json" ] || return 0
+  have python3 || { warn "python3 is missing, so Pi lists every assistant, even ones without a model"; return 0; }
+  python3 - "$ENCY_REPO/pi-agent/models.json" "$dir/models.json" "$dir/settings.json" "${pairs[@]}" <<'PY'
+import json, sys
+src, out, settings, *pairs = sys.argv[1:]
+ids = {"core": "qwen3.5-4b", "fast": "qwen3.5-4b-fast", "abl": "qwen3.5-4b-abl", "uabl": "qwen3.5-4b-uabl"}
+want = {ids[s]: int(c) for s, c in (p.split("=", 1) for p in pairs)}
+doc = json.load(open(src))
+local = doc["providers"]["local"]
+local["models"] = [m for m in local["models"] if m["id"] in want]
+for m in local["models"]:
+    m["contextWindow"] = want[m["id"]]
+    m["maxTokens"] = min(m.get("maxTokens", 8192), want[m["id"]] // 2)
+json.dump(doc, open(out, "w"), indent=2); open(out, "a").write("\n")
+try:
+    st = json.load(open(settings))
+    if st.get("defaultProvider") == "local" and st.get("defaultModel") not in want:
+        st["defaultModel"] = local["models"][0]["id"]
+        json.dump(st, open(settings, "w"), indent=2); open(settings, "a").write("\n")
+except FileNotFoundError:
+    pass
+PY
 }
 
 step_node_pi() {
@@ -119,22 +323,86 @@ step_kiwix() {
 }
 
 step_lookup() {
-  local c="$ENCY_HOME/.local/share/cartridges/lookup"
-  run make -C "$c/src"
+  local c="$ENCY_HOME/.local/share/cartridges/lookup" b
+  # install_all calls steps as `step_X || die`, which disables set -e inside the function;
+  # check the build result explicitly or a missing libzim/xapian goes unnoticed.
+  run make -C "$c/src" || die "lookup tools failed to build; install libzim and xapian-core (Arch: sudo pacman -S --needed libzim xapian-core) and re-run"
+  if [ "$ENCY_DRY_RUN" != 1 ]; then
+    for b in lkbuild lkdump lookupd lkbooks; do
+      [ -x "$c/bin/$b" ] || die "lookup build incomplete: $c/bin/$b is missing (run make -C $c/src)"
+    done
+  fi
   [ "$(cfg LOOKUP_BUILD)" = yes ] || { log "index build deferred: run 'LOOKUP_BOOKS=$(cfg DATA_DIR) $c/bin/lookup-build' later"; return 0; }
   run env LOOKUP_BOOKS="$(cfg DATA_DIR)" "$c/bin/lookup-build"
+}
+
+# step_voice: voice on = the Pi extension and ency-voice in place, espeak-ng and sox present, whisper.cpp built for
+# the CPU (the GPU belongs to the model server) with its speech and VAD models, and the presets.
+# Voice off = the extension and ency-voice removed, so Pi has no voice keys; downloaded models stay for a later yes.
+step_voice() {
+  local share="$ENCY_HOME/.local/share/ency-voice" ext="$ENCY_HOME/.pi/agent/extensions/voice" dir src id file fam cmd
+  write_env                                    # VOICE_* settings follow the answers
+  if [ "$(cfg VOICE)" != yes ]; then log "skipping voice (VOICE != yes)"; remove_voice_files; return; fi
+  run mkdir -p "$share" "$ext" "$ENCY_HOME/.local/bin" || return 1
+  run cp -a "$ENCY_REPO/pi-agent/extensions/voice/." "$ext/" || return 1
+  run cp "$ENCY_REPO/bin/ency-voice" "$ENCY_HOME/.local/bin/ency-voice" || return 1
+  voice_presets_file "$share/voices.tsv" || return 1
+  run rm -rf "$share/vocab" "$share/vocab.txt" || return 1
+  run cp -a "$ENCY_REPO/manifests/voice-vocab" "$share/vocab" || return 1
+  if ! have espeak-ng || ! have sox; then        # voice turned on after the first install
+    fam=$(os_family)
+    if [ "$(cfg PACKAGES)" = yes ] && cmd=$(pkg_cmd "$fam"); then
+      pkg_prepare "$fam" sudo || return 1
+      # shellcheck disable=SC2086
+      run sudo $cmd $(pkg_list "$fam" voice-packages.tsv) || return 1
+    else
+      [ "$ENCY_DRY_RUN" = 1 ] || warn "espeak-ng and sox are needed for the voice: install $(pkg_list "$fam" voice-packages.tsv | tr '\n' ' ')(or set PACKAGES=yes)"
+    fi
+  fi
+  if [ "$(voice_feature dictation)" != yes ]; then log "dictation not chosen (whisper.cpp not built)"; return 0; fi
+  if [ "$(cfg VOICE_STT)" = superwhisper ]; then log "speech recognition: Superwhisper (whisper.cpp not built)"; return 0; fi
+  dir=$(whisper_dir)
+  if [ -x "$dir/whisper-cli" ]; then log "ok: whisper.cpp $WHISPER_TAG"
+  else
+    src="$ENCY_HOME/.cache/encyclopidia/whisper.cpp-$WHISPER_TAG"
+    run mkdir -p "$(dirname "$src")" "$dir" || return 1
+    [ -d "$src" ] || run git clone --depth 1 --branch "$WHISPER_TAG" https://github.com/ggml-org/whisper.cpp "$src" || return 1
+    # static: one self-contained binary (a shared build would point back into the build folder)
+    run cmake -S "$src" -B "$src/build" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
+      -DGGML_CUDA=OFF -DGGML_VULKAN=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=ON || return 1
+    run cmake --build "$src/build" -j "$(cpu_cores)" --target whisper-cli || return 1
+    run cp "$src/build/bin/whisper-cli" "$dir/whisper-cli" || return 1
+  fi
+  id=$(cfg VOICE_MODEL); id=${id:-base}; file=$(voice_model_field "$id" 2)
+  if [ -z "$file" ] || [ "$id" = vad ]; then warn "unknown speech model '$id' (see manifests/voice-models.tsv)"; return 1; fi
+  fetch "$(voice_model_field "$id" 3)" "$(voice_model_path)" "$(voice_model_field "$id" 4)"
+  fetch "$(voice_model_field vad 3)" "$(models_dir)/whisper/$(voice_model_field vad 2)" "$(voice_model_field vad 4)"
+}
+
+# voice_presets_file DEST: voices.tsv with only the chosen presets (VOICE_PRESETS; empty = all), default included
+voice_presets_file() {
+  local want; want=" $(cfg VOICE_PRESETS) $(voice_default_preset) "
+  [ "$ENCY_DRY_RUN" = 1 ] && { log "[dry-run] write $1 (voices:${want% })"; return 0; }
+  if [ -z "$(cfg VOICE_PRESETS)" ]; then cp "$ENCY_REPO/manifests/voices.tsv" "$1"; return; fi
+  awk -F'\t' -v w="$want" '/^#/ || index(w, " " $1 " ")' "$ENCY_REPO/manifests/voices.tsv" >"$1"
 }
 
 step_verify() {
   run env HOME="$ENCY_HOME" "$ENCY_HOME/.local/bin/qwen-server" start
   run curl -fsS "http://127.0.0.1:${QWEN_PORT:-9931}/health"
+  if [ "$(cfg VOICE)" = yes ]; then
+    run env HOME="$ENCY_HOME" "$ENCY_HOME/.local/bin/ency-voice" selftest \
+      || warn "voice selftest failed: check espeak-ng and sox, then run ency-voice selftest"
+  fi
 }
 
 install_all() {
-  local s
-  for s in $STEPS; do
-    if step_done "$s"; then log "== $s: already done"; continue; fi
-    log "== $s"; "step_$s" || die "step $s failed (re-run install.sh to resume)"; mark_done "$s"
+  # bash variables are dynamically scoped: a step that assigns an undeclared s or step would rename the step being
+  # recorded, so the loop variable has a name no step uses
+  local _ency_step
+  for _ency_step in $STEPS; do
+    if step_done "$_ency_step"; then log "== $_ency_step: already done"; continue; fi
+    log "== $_ency_step"; "step_$_ency_step" || die "step $_ency_step failed (re-run install.sh to resume)"; mark_done "$_ency_step"
   done
   log "EncycloPIdia is installed. Start it with: pi-local"
 }

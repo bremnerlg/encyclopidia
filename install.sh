@@ -6,6 +6,8 @@
 #   ./install.sh --dry-run       show what would happen
 #   ./install.sh --seed DIR      copy model/ZIM files from DIR instead of downloading when names match
 #   ./install.sh check           hardware report only
+#   The wizard can reuse an existing Kiwix folder and index chosen books instead of downloading everything,
+#   and can add voice: push-to-talk dictation and a robot voice for replies (docs/VOICE.md).
 if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@" 2>/dev/null || { echo "EncycloPIdia needs bash (e.g. apk add bash)"; exit 1; }; fi
 set -Eeuo pipefail
 ENCY_REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -14,59 +16,449 @@ for _ency_lib in core sys ui fetch catalog steps; do . "$ENCY_REPO/lib/$_ency_li
 trap 'log "failed at line $LINENO: $BASH_COMMAND"' ERR
 
 hw_report() {
-  local v; v=$(gpu_vendor)
-  printf 'OS family: %s (%s)\nCPU: %s, AVX2: %s\nRAM: %s\nGPU: %s, VRAM %s\nBackend: %s\nFree disk in %s: %s\n' \
-    "$(os_family)" "$(os_id)" "$(arch)" "$(cpu_flag avx2 && echo yes || echo no)" "$(human "$(ram_mib)")" \
-    "$v" "$(human "$(vram_mib)")" "$(backend "$v")" "$HOME" "$(human "$(disk_free_mib "$HOME")")"
+  local addr ven kind vram cc name n=0
+  printf 'System: %s (%s), %s, %s cores%s, %s RAM\nFree disk in %s: %s\nGraphics, best first:\n' \
+    "$(os_family)" "$(os_id | awk '{print $1}')" "$(arch)" "$(cpu_cores)" "$(cpu_flag avx2 && echo ', AVX2')" \
+    "$(human "$(ram_mib)")" "$HOME" "$(human "$(disk_free_mib "$HOME")")"
+  while IFS=$'\t' read -r addr ven kind vram cc name; do
+    [ -n "$addr" ] || continue; n=$((n + 1))
+    printf '  %d. %s: %s, %s\n' "$n" "$name" "$(gpu_memory_label "$kind" "$vram")" "$(backend_label "$(gpu_backend "$kind" "$cc")")"
+  done <<<"$(gpu_list)"
+  [ "$n" -gt 0 ] || printf '  none found: the model runs on the CPU\n'
 }
 
-# wizard: ask everything, write the answers file
+# gpu_memory_label KIND VRAM_MIB: "4.0 GB VRAM", "shares RAM" or "VRAM unknown"
+gpu_memory_label() {
+  if [ "$1" = igpu ]; then echo "built in, shares RAM"
+  elif [ "$1" = nvidia ] && [ "$2" = 0 ]; then echo "no NVIDIA driver"
+  elif [ "$2" = 0 ]; then echo "VRAM unknown"
+  else echo "$(human "$2") VRAM"; fi
+}
+
+# wizard: ask everything, write the answers file. Five screens: hardware, assistants, library, voice, options.
 wizard() {
-  local vram ram v slot args id fit_m data kiwix_args
-  v=$(gpu_vendor); vram=$(vram_mib); ram=$(ram_mib)
+  : >"$ENCY_CONFIG"
   ui_msg "Welcome to EncycloPIdia: a local AI assistant with offline Wikipedia, Stack Exchange and checked tools.
 
 $(hw_report)"
-  data=$(ui_input "Folder for ZIM files and books (needs lots of space)" "${ENCY_DATA_DEFAULT:-$HOME/encyclopidia-data}")
-  : >"$ENCY_CONFIG"
-  kv_set "$ENCY_CONFIG" DATA_DIR "$data"; kv_set "$ENCY_CONFIG" VRAM_MIB "$vram"
-  kv_set "$ENCY_CONFIG" BACKEND "$(ui_menu "llama.cpp backend" "$(backend "$v")" cuda "NVIDIA, built from source (needs CUDA toolkit)" vulkan "any modern GPU, prebuilt" cpu "no GPU")"
-  for slot in core fast abl uabl; do
-    args=()
-    while IFS=$'\t' read -r id s label size need _; do
-      fit_m=$(fit "$size" "$need" "$vram" "$ram"); [ "$fit_m" = no ] && continue
-      args+=("$id" "$label [$(human "$size"), $(fit_label "$fit_m")]")
-    done < <(cat_rows)
-    args+=(skip "leave this picker entry empty")
-    kv_set "$ENCY_CONFIG" "SLOT_$slot" "$(ui_menu "Model for picker entry '$slot' (Normal / Normal fast / Abliterated / Ultra-abliterated)" "$(default_for "$slot" "$vram" "$ram")" "${args[@]}")"
-  done
-  kiwix_args=()
-  while IFS=$'\t' read -r k _ _ label def; do kiwix_args+=("$k" "$label" "$def"); done < <(grep -v '^#' "$ENCY_REPO/manifests/kiwix.tsv")
-  kv_set "$ENCY_CONFIG" KIWIX "$(ui_checklist "Offline knowledge to download (Kiwix)" "${kiwix_args[@]}")"
-  kv_set "$ENCY_CONFIG" PACKAGES "$(ui_yesno "Install system packages with sudo ($(os_family)): $(pkg_list "$(os_family)" | head -c 200)…?" y && echo yes || echo no)"
-  kv_set "$ENCY_CONFIG" LOOKUP_BUILD "$(ui_yesno "Build the search indexes now? (Wikipedia can take hours; you can run it later)" n && echo yes || echo no)"
-  ui_yesno "Answers saved to $ENCY_CONFIG. Install now?" y || { log "not installing; re-run with --config $ENCY_CONFIG"; exit 0; }
+  ask_hardware || return 1
+  ask_models || return 1
+  ask_library || return 1
+  ask_voice || return 1
+  ask_options || return 1
+  ui_yesno "$(answers_summary)
+
+Answers saved to $ENCY_CONFIG. Install now?" y || { log "not installing; re-run with --config $ENCY_CONFIG"; exit 0; }
 }
+
+# ask_hardware: where the model runs (best device first; see gpu_list for the order). Records GPU, GPU_VENDOR,
+# GPU_KIND, BACKEND and VRAM_MIB, the memory the model may use there.
+ask_hardware() {
+  local args=() addr ven kind vram cc name pick line ram
+  local -A by=()
+  ram=$(ram_mib)
+  while IFS=$'\t' read -r addr ven kind vram cc name; do
+    [ -n "$addr" ] || continue
+    by[$addr]="$ven	$kind	$vram	$cc	$name"
+    args+=("$addr" "$name: $(gpu_memory_label "$kind" "$vram"), $(backend_label "$(gpu_backend "$kind" "$cc")")")
+  done <<<"$(gpu_list)"
+  args+=(cpu "CPU only: $(cpu_cores) cores, $(human "$ram") RAM (slow)")
+  pick=$(ui_radio "Run the AI model on (best first)" "${args[0]}" "${args[@]}") || return 1
+  if [ "$pick" != cpu ] && [ -z "${by[$pick]:-}" ]; then warn "unknown choice '$pick'; using the CPU"; pick=cpu; fi
+  kv_set "$ENCY_CONFIG" GPU "$pick"
+  if [ "$pick" = cpu ]; then
+    kv_set "$ENCY_CONFIG" GPU_NAME CPU; kv_set "$ENCY_CONFIG" GPU_VENDOR none; kv_set "$ENCY_CONFIG" GPU_KIND cpu; kv_set "$ENCY_CONFIG" BACKEND cpu
+    kv_set "$ENCY_CONFIG" VRAM_MIB 0; return 0
+  fi
+  IFS=$'\t' read -r ven kind vram cc name <<<"${by[$pick]}"
+  kv_set "$ENCY_CONFIG" GPU_NAME "$name"
+  if [ "$kind" != igpu ] && [ "$vram" = 0 ]; then
+    vram=$(ui_input "How much memory does this GPU have, in MB? (not detected)" 4096)
+    case "$vram" in ''|*[!0-9]*) vram=0 ;; esac
+  fi
+  [ "$kind" = nvidia ] && [ "$cc" = - ] && warn "the NVIDIA driver is not running, so this GPU gets Vulkan; install the driver for CUDA"
+  kv_set "$ENCY_CONFIG" GPU_VENDOR "$ven"; kv_set "$ENCY_CONFIG" GPU_KIND "$kind"
+  kv_set "$ENCY_CONFIG" BACKEND "$(gpu_backend "$kind" "$cc")"
+  kv_set "$ENCY_CONFIG" VRAM_MIB "$(gpu_budget "$kind" "$vram" "$ram")"
+}
+
+# slot_name SLOT: the assistant's name in Pi's /model picker
+slot_name() {
+  case "$1" in core) echo Normal ;; fast) echo "Normal (fast)" ;; abl) echo Abliterated ;; uabl) echo Ultra-abliterated ;; *) echo "$1" ;; esac
+}
+
+# ask_models: tick the assistants for Pi's /model picker; each gets the best model that fits, unless chosen by hand
+ask_models() {
+  local vram ram slot id args=() chosen i margs mid ms mlabel msize mneed fit_m
+  vram=$(cfg VRAM_MIB); ram=$(ram_mib)
+  for slot in core fast abl uabl; do
+    id=$(default_for "$slot" "$vram" "$ram"); [ "$id" != skip ] || continue
+    args+=("$slot" "$(slot_name "$slot"): $(cat_field "$id" 3) [$(human "$(cat_field "$id" 4)"), $(fit_label "$(fit "$(cat_field "$id" 4)" "$(cat_field "$id" 5)" "$vram" "$ram")")]" \
+      "$(case "$slot" in core|fast) echo on ;; *) echo off ;; esac)")
+  done
+  for i in 1 2 3; do
+    chosen=$(ui_checklist "Assistants for Pi's /model picker (each is one model download)" "${args[@]}") || return 1
+    [ -n "${chosen// /}" ] && break
+    ui_msg "Pick at least one assistant."; chosen=core
+  done
+  for slot in core fast abl uabl; do kv_set "$ENCY_CONFIG" "SLOT_$slot" skip; done
+  for slot in $chosen; do kv_set "$ENCY_CONFIG" "SLOT_$slot" "$(default_for "$slot" "$vram" "$ram")"; done
+  ui_yesno "Choose the exact model for each assistant? (No = the best fit for this machine)" n || return 0
+  for slot in $chosen; do
+    margs=()
+    while IFS=$'\t' read -r mid ms mlabel msize mneed _; do
+      fit_m=$(fit "$msize" "$mneed" "$vram" "$ram"); [ "$fit_m" = no ] && continue
+      margs+=("$mid" "$mlabel [$(human "$msize"), $(fit_label "$fit_m")]")
+    done < <(cat_rows)
+    kv_set "$ENCY_CONFIG" "SLOT_$slot" "$(ui_menu "Model for $(slot_name "$slot")" "$(cfg "SLOT_$slot")" "${margs[@]}")"
+  done
+}
+
+# ask_library: the data folder, an existing Kiwix folder and books to index, then the Kiwix downloads
+ask_library() {
+  local data kiwix_dir books_dir books_def reuse rk rp k _ label def src kiwix_args=()
+  kiwix_dir=$(pick_dir "Folder that already has Kiwix ZIM files (empty = download from kiwix.org)" "") || return 1
+  kv_set "$ENCY_CONFIG" KIWIX_DIR "$kiwix_dir"
+  books_def=""
+  if [ "$(ui_mode)" != auto ]; then books_def=$(guess_books_dir "$kiwix_dir"); fi
+  books_dir=$(pick_dir "Folder with your books to index (PDF/EPUB/Markdown; empty = skip)" "$books_def") || return 1
+  kv_set "$ENCY_CONFIG" BOOKS_DIR "$books_dir"
+  if [ -n "$books_dir" ]; then pick_books "$books_dir" "$ENCY_CONFIG.books"; fi
+  data=$(ui_input "Folder for downloads and search indexes (needs lots of space)" "${ENCY_DATA_DEFAULT:-$HOME/encyclopidia-data}")
+  kv_set "$ENCY_CONFIG" DATA_DIR "$(abspath "$data")"
+
+  reuse=$(zim_found "$kiwix_dir")
+  if [ -n "$reuse" ]; then
+    ui_msg "Reusing the archives already on disk in $kiwix_dir:
+$(while IFS=$'\t' read -r rk rp; do printf '  %s: %s\n' "$rk" "$(basename "$rp")"; done <<<"$reuse")"
+  fi
+  while IFS=$'\t' read -r k _ _ label def; do
+    src=$(kiwix_source "$k")
+    case "$reuse" in *"$src"$'\t'*) log "reusing existing archive for $label"; continue ;; esac
+    kiwix_args+=("$k" "$label" "$def")
+  done < <(grep -v '^#' "$ENCY_REPO/manifests/kiwix.tsv")
+  if [ ${#kiwix_args[@]} -gt 0 ]; then
+    kv_set "$ENCY_CONFIG" KIWIX "$(ui_checklist "Offline knowledge to download (Kiwix)" "${kiwix_args[@]}")"
+  else
+    kv_set "$ENCY_CONFIG" KIWIX ""
+    log "every Kiwix source is already present in $kiwix_dir"
+  fi
+}
+
+# ask_voice: dictation and spoken replies, each optional and off unless ticked; speech runs on the CPU
+ask_voice() {
+  local feats args=() id file size note stt=auto name _ desc presets def
+  feats=$(ui_checklist "Voice (optional; runs on the CPU, so the GPU stays free for the model)" \
+    dictation "Dictation: alt+v in Pi, then speak (whisper.cpp)" off \
+    speak "Spoken replies in a classic robot voice (espeak-ng)" off) || return 1
+  if [ -z "${feats// /}" ]; then kv_set "$ENCY_CONFIG" VOICE no; return 0; fi
+  kv_set "$ENCY_CONFIG" VOICE yes
+  kv_set "$ENCY_CONFIG" VOICE_DICTATION "$(case " $feats " in *" dictation "*) echo yes ;; *) echo no ;; esac)"
+  kv_set "$ENCY_CONFIG" VOICE_SPEAK "$(case " $feats " in *" speak "*) echo yes ;; *) echo no ;; esac)"
+  while IFS=$'\t' read -r name _ _ _ _ desc; do args+=("$name" "$desc" "$([ "$name" = robot ] && echo on || echo off)"); done \
+    < <(grep -v '^#' "$ENCY_REPO/manifests/voices.tsv")
+  presets=$(ui_checklist "Voices to install (/voice preset switches between them)" "${args[@]}") || return 1
+  presets=$(echo $presets); presets=${presets:-robot}
+  kv_set "$ENCY_CONFIG" VOICE_PRESETS "$presets"
+  def=${presets%% *}
+  if [ "$def" != "$presets" ]; then
+    args=(); for name in $presets; do args+=("$name" "$(awk -F'\t' -v n="$name" '$1 == n { print $6 }' "$ENCY_REPO/manifests/voices.tsv")"); done
+    def=$(ui_radio "Default voice" "$def" "${args[@]}") || return 1
+  fi
+  kv_set "$ENCY_CONFIG" VOICE_PRESET "$def"
+  if [ "$(cfg VOICE_DICTATION)" = yes ]; then
+    args=()
+    for file in "$ENCY_REPO"/manifests/voice-vocab/*.txt; do
+      name=$(basename "$file" .txt); desc=$(sed -n '1s/^# *[^:]*: *//p' "$file")
+      args+=("$name" "${desc:-$name} ($(grep -v '^#' "$file" | tr ',' '\n' | grep -c '[[:alpha:]]') terms)" \
+        "$(case " $(voice_domains) " in *" $name "*) echo on ;; *) echo off ;; esac)")
+    done
+    kv_set "$ENCY_CONFIG" VOICE_DOMAINS "$(echo $(ui_checklist "Subjects you dictate about: their terms are spelled right first" "${args[@]}"))"
+    args=()
+    while IFS=$'\t' read -r id file _ _ size note; do [ "$id" = vad ] || args+=("$id" "$file [$(human "$size")]: $note"); done \
+      < <(grep -v '^#' "$ENCY_REPO/manifests/voice-models.tsv")
+    kv_set "$ENCY_CONFIG" VOICE_MODEL "$(ui_radio "Speech recognition model (whisper.cpp, English)" "$(voice_default_model)" "${args[@]}")"
+    if have superwhisper && ui_yesno "Superwhisper is installed. Use it for dictation instead of whisper.cpp?" n; then stt=superwhisper; fi
+  fi
+  kv_set "$ENCY_CONFIG" VOICE_STT "$stt"
+}
+
+# ask_options: system packages (sudo) and building the search indexes now
+ask_options() {
+  local o pk
+  pk=$({ pkg_list "$(os_family)"
+         if [ "$(cfg VOICE)" = yes ]; then pkg_list "$(os_family)" voice-packages.tsv; fi
+         if [ "$(cfg BACKEND)" = vulkan ]; then gpu_packages "$(os_family)" "$(cfg GPU_VENDOR)"; fi; } | tr '\n' ' ' | cut -c1-120)
+  o=$(ui_checklist "Options" \
+    packages "Install system packages with sudo ($(os_family)): ${pk:-none}…" on \
+    index "Build the search indexes now (Wikipedia can take hours; can run later)" off) || return 1
+  kv_set "$ENCY_CONFIG" PACKAGES "$(case " $o " in *" packages "*) echo yes ;; *) echo no ;; esac)"
+  kv_set "$ENCY_CONFIG" LOOKUP_BUILD "$(case " $o " in *" index "*) echo yes ;; *) echo no ;; esac)"
+}
+
+# answers_summary: what will be installed, for the last screen
+answers_summary() {
+  local slot id a="" v
+  for slot in core fast abl uabl; do id=$(slot_model "$slot"); [ -n "$id" ] && a="$a
+  $(slot_name "$slot"): $(cat_field "$id" 3)"; done
+  v=no; [ "$(cfg VOICE)" = yes ] && v="dictation $(voice_feature dictation), spoken replies $(voice_feature speak), voices: $(cfg VOICE_PRESETS) (default $(voice_default_preset))"
+  printf 'Model runs on: %s (%s, %s for the model)\nAssistants:%s\nData folder: %s\nKiwix folder: %s\nDownloads: %s\nBooks: %s\nVoice: %s\nSystem packages: %s, search indexes now: %s' \
+    "$(cfg GPU_NAME)" "$(backend_label "$(cfg BACKEND)")" "$(human "$(cfg VRAM_MIB)")" "$a" "$(cfg DATA_DIR)" "$(cfg KIWIX_DIR)" \
+    "$(cfg KIWIX)" "$(cfg BOOKS_DIR)" "$v" "$(cfg PACKAGES)" "$(cfg LOOKUP_BUILD)"
+}
+
+# voice_default_model: tiny on small machines (under 4 cores or 4 GB RAM), else base
+voice_default_model() { if [ "$(cpu_cores)" -lt 4 ] || [ "$(ram_mib)" -lt 4096 ]; then echo tiny; else echo base; fi; }
 
 # default_for SLOT VRAM RAM: catalogue entry for that slot that fits best (largest that fits the GPU, else the first)
 default_for() {
   local best="" bsize=0 id s size need file url
   while IFS=$'\t' read -r id s _ size need _ file url _; do
     [ "$s" = "$1" ] || continue
-    [ "$url" != - ] || [ -f "${ENCY_SEED_DIR:-/nonexistent}/$file" ] || continue   # seed-only models need --seed
+    [ "$url" != - ] || [ -f "${ENCY_SEED_DIR:-/nonexistent}/$(basename "$file")" ] || continue   # seed-only models need --seed
     [ -z "$best" ] && best=$id
     if [ "$(fit "$size" "$need" "$2" "$3")" = gpu ] && [ "$size" -gt "$bsize" ]; then best=$id; bsize=$size; fi
   done < <(cat_rows)
   echo "${best:-skip}"
 }
 
+# expand_path PATH: expand a leading ~ (and ~/...); leave every other path as typed
+expand_path() {
+  case "$1" in
+    "~") printf '%s\n' "$HOME" ;;
+    "~/"*) printf '%s\n' "$HOME/${1#\~/}" ;;
+    *) printf '%s\n' "$1" ;;
+  esac
+}
+
+# abspath PATH: expand a leading ~, make the path absolute, and drop trailing slashes (keeping /)
+abspath() {
+  local p; p=$(expand_path "${1:-}")
+  case "$p" in ""|/*) ;; *) p=$PWD/$p ;; esac
+  while [ "$p" != / ] && [ "${p%/}" != "$p" ]; do p=${p%/}; done
+  printf '%s\n' "$p"
+}
+
+# pick_dir PROMPT [DEFAULT]: ask for an existing folder; empty means "none". Prints an absolute path.
+pick_dir() {
+  local prompt=$1 p i a
+  p=$(abspath "${2:-}")
+  if [ "$(ui_mode)" = auto ]; then printf '%s\n' "$p"; return 0; fi
+  # plain prompts return the default on an empty answer, so "none" (or "-") is how to say "nothing"
+  [ "$(ui_mode)" = plain ] && prompt="$prompt; type none for nothing"
+  for i in 1 2 3; do
+    a=$(ui_input "$prompt" "$p") || return 1
+    case "$a" in none|-) a="" ;; esac
+    a=$(abspath "$a")
+    [ -z "$a" ] && { printf '\n'; return 0; }
+    if [ -d "$a" ]; then printf '%s\n' "$a"; return 0; fi
+    warn "not a directory: $a"
+    p=$a
+  done
+  warn "no existing folder used; leaving this empty"
+  printf '\n'
+}
+
+# kiwix_source KEY: the lookup source a download-manifest key belongs to (wp, wpn and wpm are all "wp")
+kiwix_source() {
+  local key=$1 p src="$ENCY_REPO/cartridges/lookup/sources.tsv" s
+  p=$(awk -F'\t' -v k="$key" '$1 == k { print $3; exit }' "$ENCY_REPO/manifests/kiwix.tsv")
+  s=$(awk -F'\t' -v p="$p" '$2 != "bk" && $3 != "" && substr(p, 1, length($3)) == $3 { print $1; exit }' "$src" 2>/dev/null)
+  printf '%s\n' "${s:-$key}"
+}
+
+# zim_found DIR: "source<TAB>newest archive" for each known source that already has a ZIM in DIR (two levels deep).
+# Matching is per lookup source, so a downloaded nopic/maxi/mini archive is reported once as that source.
+zim_found() {
+  local dir=${1:-} key _ prefix f
+  [ -n "$dir" ] && [ -d "$dir" ] || return 0
+  if [ -f "$ENCY_REPO/cartridges/lookup/sources.tsv" ]; then
+    while IFS=$'\t' read -r key _ prefix _; do
+      [ "$key" != bk ] && [ -n "$prefix" ] || continue
+      f=$(find -H "$dir" -maxdepth 2 -type f -name "$prefix*.zim" -printf '%f\t%p\n' 2>/dev/null | LC_ALL=C sort | tail -n1 | cut -f2-)
+      [ -n "$f" ] && printf '%s\t%s\n' "$key" "$f"
+    done < <(grep -v '^#' "$ENCY_REPO/cartridges/lookup/sources.tsv")
+  else
+    while IFS=$'\t' read -r key _ prefix _; do
+      [ -n "$prefix" ] || continue
+      f=$(find -H "$dir" -maxdepth 2 -type f -name "$prefix*.zim" -printf '%f\t%p\n' 2>/dev/null | LC_ALL=C sort | tail -n1 | cut -f2-)
+      [ -n "$f" ] && printf '%s\t%s\n' "$key" "$f"
+    done < <(grep -v '^#' "$ENCY_REPO/manifests/kiwix.tsv")
+  fi
+  return 0
+}
+
+# link_zims SRC DESTDIR: symlink each known archive found under SRC into DESTDIR (top level), never overwriting real files
+link_zims() {
+  local src=$1 destdir=$2 _ zpath dest
+  while IFS=$'\t' read -r _ zpath; do
+    [ -n "$zpath" ] || continue
+    dest="$destdir/$(basename "$zpath")"
+    if [ -L "$dest" ]; then run ln -sfn "$zpath" "$dest"
+    elif [ -e "$dest" ]; then warn "not overwriting existing archive: $dest"
+    else run ln -s "$zpath" "$dest"
+    fi
+  done < <(zim_found "$src")
+}
+
+# guess_books_dir [KIWIX_DIR]: the book folder next to an existing Kiwix folder, else the original machine's layout
+guess_books_dir() {
+  local k=${1:-} g
+  if [ -n "$k" ]; then
+    for g in "$k" "$(dirname "$k")"; do
+      if [ -d "$g/Pdfs" ] || [ -d "$g/Epubs" ]; then printf '%s\n' "$g"; return 0; fi
+    done
+  fi
+  g="$HOME/Documents/shared/Notes/Books"
+  [ -d "$g" ] && printf '%s\n' "$g"
+  return 0
+}
+
+# pick_books BOOKS_DIR SIDECAR: checklist of the PDF/EPUB/Markdown files under BOOKS_DIR (recursive). Chosen
+# absolute paths go to SIDECAR, one per line. Tags are numbers, so paths with spaces stay intact.
+pick_books() {
+  local dir=$1 out=$2 f n=0 args=() tags t bytes size
+  local -a files=()
+  mapfile -d '' -t files < <(find -H "$dir" -xtype f \( -iname '*.pdf' -o -iname '*.epub' -o -iname '*.md' \) -print0 2>/dev/null)
+  if [ ${#files[@]} -eq 0 ]; then
+    warn "no PDF, EPUB or Markdown files in $dir"; return 0
+  fi
+  for f in "${files[@]}"; do
+    n=$((n + 1))
+    bytes=$(stat -c %s "$f" 2>/dev/null || echo 0); size=$((bytes / 1048576 + 1))
+    args+=("$n" "${f#"$dir"/} [$(human "$size")]" on)
+  done
+  tags=$(ui_checklist "Books to add to the lookup index (PDF, EPUB, Markdown)" "${args[@]}")
+  if [ "$ENCY_DRY_RUN" = 1 ]; then log "[dry-run] write $out (${#files[@]} candidates, chosen: ${tags:-none})"; return 0; fi
+  mkdir -p "$(dirname "$out")"
+  {
+    printf '# books chosen by install.sh; one absolute path per line\n'
+    for t in $tags; do
+      case "$t" in ''|*[!0-9]*) warn "ignoring bad book choice: $t"; continue ;; esac
+      [ "$t" -ge 1 ] && [ "$t" -le "$n" ] || { warn "ignoring bad book choice: $t"; continue; }
+      printf '%s\n' "${files[$((t - 1))]}"
+    done
+  } >"$out.new"
+  if [ -f "$out" ] && cmp -s "$out.new" "$out"; then rm -f "$out.new"; else mv -f "$out.new" "$out"; fi
+  log "$(basename "$out"): selected $(awk '!/^#/' "$out" | wc -l) books"
+  return 0
+}
+
+# stage_library: adopt an existing Kiwix folder and the chosen books in place, using symlinks. Idempotent.
+# LOOKUP_BOOKS is $DATA_DIR, so links under $DATA_DIR/{Pdfs,Epubs,*.md} are what the lookup indexer reads;
+# nothing is copied and the originals stay untouched.
+stage_library() {
+  local data kiwix books sidecar line key dest sub link target d zpath old zims nested explicit=0
+  local -A chosen=() linked=()
+  data=$(cfg DATA_DIR); kiwix=$(cfg KIWIX_DIR); books=$(cfg BOOKS_DIR); sidecar="$ENCY_CONFIG.books"
+  [ -n "$data" ] || { warn "no DATA_DIR in $ENCY_CONFIG"; return 0; }
+  if [ -n "$kiwix" ]; then kiwix=$(abspath "$kiwix"); if [ -d "$kiwix" ]; then kiwix=$(readlink -f -- "$kiwix"); fi; fi
+  if [ -n "$books" ]; then books=$(abspath "$books"); fi
+  run mkdir -p "$data/Pdfs" "$data/Epubs"
+
+  if [ -n "$kiwix" ]; then
+    if [ ! -d "$kiwix" ]; then
+      warn "Kiwix folder no longer exists: $kiwix"
+    elif [ -e "$data/kiwix" ] && [ "$(readlink -f -- "$data/kiwix")" = "$kiwix" ]; then
+      log "ok: $data/kiwix is the Kiwix folder $kiwix"     # already in place (a link to it, or the folder itself)
+    else
+      zims=$(zim_found "$kiwix"); nested=0
+      while IFS=$'\t' read -r _ zpath; do
+        [ -n "$zpath" ] || continue
+        case "${zpath#"$kiwix"/}" in */*) nested=1 ;; esac
+      done <<<"$zims"
+      if [ "$nested" = 1 ]; then
+        warn "$kiwix keeps its archives in subfolders; linking them into $data/kiwix"
+        if [ -e "$data/kiwix" ] && [ ! -d "$data/kiwix" ] && [ ! -L "$data/kiwix" ]; then
+          warn "not a folder, so not using the Kiwix folder: $data/kiwix"
+        else
+          if [ -L "$data/kiwix" ]; then run rm -f "$data/kiwix"; fi
+          run mkdir -p "$data/kiwix"
+          link_zims "$kiwix" "$data/kiwix"
+        fi
+      elif [ ! -e "$data/kiwix" ] || [ -L "$data/kiwix" ]; then
+        run ln -sfn "$kiwix" "$data/kiwix"          # downloads land in the existing folder too
+      elif [ -d "$data/kiwix" ]; then
+        warn "$data/kiwix already exists; linking the archives from $kiwix into it instead"
+        link_zims "$kiwix" "$data/kiwix"
+      else
+        warn "not a folder, so not using the Kiwix folder: $data/kiwix"
+      fi
+    fi
+  elif [ -L "$data/kiwix" ]; then
+    warn "no KIWIX_DIR set, but $data/kiwix still links to $(readlink -- "$data/kiwix"); downloads go there (remove the link to use a local folder)"
+  fi
+
+  [ -n "$books" ] || return 0
+  [ -d "$books" ] || { warn "books folder no longer exists: $books"; return 0; }
+  books=$(readlink -f "$books") || return 0
+  if [ -f "$sidecar" ]; then
+    explicit=1
+    while IFS= read -r line; do
+      case "$line" in ''|'#'*) continue ;; esac
+      line=$(expand_path "$line")
+      case "$line" in /*) ;; *) line="$books/$line" ;; esac    # hand-edited files may use relative names
+      key=$(readlink -f -- "$line" 2>/dev/null) || key=
+      if [ -z "$key" ] || [ ! -f "$key" ]; then warn "chosen book is missing: $line"; continue; fi
+      chosen["$key"]=1
+    done <"$sidecar"
+  else
+    [ "$ENCY_DRY_RUN" = 1 ] || warn "no $sidecar; linking every book under $books"
+    while IFS= read -r -d '' key; do chosen["$key"]=1; done \
+      < <(find "$books" -xtype f \( -iname '*.pdf' -o -iname '*.epub' -o -iname '*.md' \) -print0 2>/dev/null)
+  fi
+
+  if [ ${#chosen[@]} -gt 0 ]; then
+    # sorted, so two books with the same file name always resolve the same way
+    while IFS= read -r key; do
+      if [ ! -f "$key" ]; then warn "chosen book is missing: $key"; continue; fi
+      case "${key,,}" in
+        *.pdf) sub=Pdfs ;; *.epub) sub=Epubs ;; *.md) sub=. ;;
+        *) warn "not a PDF, EPUB or Markdown book: $key"; continue ;;
+      esac
+      dest="$data/$sub/$(basename "$key")"; [ "$sub" = . ] && dest="$data/$(basename "$key")"
+      if [ -n "${linked[$dest]:-}" ]; then
+        warn "two chosen books share the file name $(basename "$key"); keeping ${linked[$dest]}"
+        continue
+      fi
+      linked["$dest"]=$key
+      if [ -L "$dest" ]; then
+        old=$(readlink -m -- "$dest" 2>/dev/null) || old=
+        case "$old" in
+          "$books"/*) run ln -sfn "$key" "$dest" ;;
+          *) warn "not replacing a link that points outside the books folder: $dest" ;;
+        esac
+      elif [ -e "$dest" ]; then
+        warn "not overwriting existing file: $dest"
+      else
+        run ln -s "$key" "$dest"
+      fi
+    done < <(printf '%s\n' "${!chosen[@]}" | LC_ALL=C sort)
+  fi
+
+  [ "$explicit" = 1 ] || return 0
+  for sub in Pdfs Epubs .; do
+    d="$data/$sub"; [ "$sub" = . ] && d=$data
+    for link in "$d"/*; do
+      [ -L "$link" ] && [ "$link" != "$data/kiwix" ] || continue
+      target=$(readlink -m -- "$link" 2>/dev/null) || continue
+      case "$target" in "$books"/*) ;; *) continue ;; esac
+      if [ -z "${chosen["$target"]:-}" ]; then
+        run rm -f "$link"; log "unlinked (no longer selected): $(basename "$link")"
+      fi
+    done
+  done
+  return 0
+}
+
 main() {
-  ENCY_CONFIG=${ENCY_CONFIG:-$HOME/.config/encyclopidia/answers.env}; local cmd=wizard given=""
+  ENCY_CONFIG=${ENCY_CONFIG:-$HOME/.config/encyclopidia/answers.env}; local cmd=wizard given="" idx sidecar
   while [ $# -gt 0 ]; do
     case "$1" in
       --yes|-y) ENCY_YES=1 ;; --dry-run|-n) ENCY_DRY_RUN=1 ;; --plain) ENCY_PLAIN=1 ;;
-      --config) ENCY_CONFIG=$2; given=1; shift ;; --seed) ENCY_SEED_DIR=$2; shift ;;
-      check|wizard|install) cmd=$1 ;; -h|--help) sed -n 2,9p "$ENCY_REPO/install.sh"; exit 0 ;;
+      --config) [ $# -ge 2 ] || die "--config needs a file"; ENCY_CONFIG=$2; given=1; shift ;;
+      --seed) [ $# -ge 2 ] || die "--seed needs a directory"; ENCY_SEED_DIR=$2; shift ;;
+      check|wizard|install) cmd=$1 ;; -h|--help) sed -n 2,10p "$ENCY_REPO/install.sh"; exit 0 ;;
       *) die "unknown option: $1 (see --help)" ;;
     esac; shift
   done
@@ -76,8 +468,15 @@ main() {
   have curl || have wget || die "need curl or wget"
   case "$cmd" in
     check) hw_report ;;
-    *) if [ -z "$given" ]; then wizard; else [ -f "$ENCY_CONFIG" ] || die "no config $ENCY_CONFIG"; fi
-       install_all ;;
+    *) if [ -z "$given" ]; then ensure_tui; wizard; else [ -f "$ENCY_CONFIG" ] || die "no config $ENCY_CONFIG"; fi
+       stage_library
+       install_all
+       idx="$(cfg DATA_DIR)/index/bk/manifest.json"; sidecar="$ENCY_CONFIG.books"
+       if [ -f "$idx" ] && [ -f "$sidecar" ] && [ "$sidecar" -nt "$idx" ]; then
+         log "book selection changed since the index was built; refresh it with:
+  LOOKUP_BOOKS=$(cfg DATA_DIR) $ENCY_HOME/.local/share/cartridges/lookup/bin/lookup-build pass bk
+  then repeat: publish bk, embed bk, publish bk"
+       fi ;;
   esac
 }
 [ "${ENCY_TESTING:-0}" = 1 ] || main "$@"

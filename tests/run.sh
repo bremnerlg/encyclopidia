@@ -11,7 +11,7 @@ for tf in "$T"/test_*.sh; do
       set -Eeuo pipefail
       TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT; export TMP HOME="$TMP/home" ENCY_TESTING=1 ENCY_DRY_RUN=0 ENCY_YES=0 ENCY_LOG=/dev/null
       mkdir -p "$HOME"; export PATH="$TMP/bin:$PATH"; mkdir -p "$TMP/bin"
-      . "$T/lib.sh"; . "$ENCY_REPO/install.sh"; . "$tf"; "$t" ) 2>&1 )
+      . "$T/lib.sh"; . "$ENCY_REPO/install.sh"; . "$tf"; "$t" ) </dev/null 2>&1 )
     if [ $? -eq 0 ]; then pass=$((pass + 1)); else fail=$((fail + 1)); failed+=("$t"); printf 'FAIL %s\n%s\n' "$t" "$out" | sed 's/^/  /'; fi
   done
 done

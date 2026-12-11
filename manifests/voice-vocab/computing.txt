@@ -1,0 +1,14 @@
+# computing: programming, C, algorithms, systems
+C99, C11, C++, GCC, Clang, LLVM, compiler, linker, assembler, preprocessor, macro, header file, translation unit, undefined behavior, sanitizer, Valgrind, AddressSanitizer
+malloc, calloc, realloc, free, memcpy, memset, strncpy, snprintf, printf, scanf, sizeof, typedef, struct, union, enum, const, static, extern, inline, restrict, volatile, goto
+uint8_t, uint16_t, uint32_t, uint64_t, int8_t, int16_t, int32_t, int64_t, size_t, ptrdiff_t, intptr_t, bool, char, float, double, NULL, nullptr, stdint.h, stdio.h, stdlib.h
+pointer, dereference, pointer arithmetic, array, buffer overflow, stack, heap, segmentation fault, null pointer, dangling pointer, memory leak, alignment, padding, endianness
+saturated, saturating arithmetic, overflow, underflow, two's complement, signed, unsigned, integers, bitwise, bit mask, shift, XOR, fixed-point, floating-point, IEEE 754, NaN, mantissa, exponent
+algorithm, recursion, iteration, Big O, logarithmically, asymptotic, complexity, memoization, dynamic programming, greedy, backtracking, divide and conquer, heuristic
+binary search tree, AVL tree, red-black tree, B-tree, trie, priority queue, linked list, doubly linked list, hash map, hash table, open addressing, linear probing, chaining, load factor, ring buffer, circular buffer, bitmap, graph, adjacency list
+quicksort, mergesort, heapsort, insertion sort, radix sort, binary search, breadth-first search, depth-first search, Dijkstra, A-star, Bellman-Ford, Kruskal, Prim, topological sort
+mutex, semaphore, race condition, deadlock, livelock, starvation, priority inversion, thread, process, fork, exec, pipe, signal, syscall, kernel, scheduler, context switch, concurrency, parallelism
+Linux, POSIX, Bash, shell script, grep, sed, awk, Makefile, CMake, Git, rebase, merge conflict, commit, regex, JSON, YAML, TOML, CSV, UTF-8, ASCII
+Python, NumPy, SciPy, SymPy, pandas, Matplotlib, Jupyter, Rust, Go, JavaScript, TypeScript, Node.js, Lua, Haskell, Assembly, x86-64, AArch64, opcode, register allocation, calling convention, ABI
+TCP/IP, HTTP, REST API, gRPC, SQL, SQLite, PostgreSQL, index, transaction, cache, latency, throughput, bandwidth, checksum, CRC32, SHA-256, AES, RSA, elliptic curve
+machine learning, neural network, transformer, tokenizer, embedding, gradient descent, backpropagation, quantization, inference, llama.cpp, GGUF, Whisper, Kiwix, Wikipedia

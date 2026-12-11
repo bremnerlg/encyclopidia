@@ -1,0 +1,4 @@
+# astronomy: stars, galaxies, the solar system
+neutron star, white dwarf, red giant, supernova, black hole, pulsar, quasar, nebula, galaxy, Milky Way, Andromeda, exoplanet, light-year, parsec, astronomical unit, luminosity, apparent magnitude, absolute magnitude
+Hertzsprung-Russell diagram, main sequence, stellar nucleosynthesis, Chandrasekhar limit, cosmic microwave background, Big Bang, Hubble constant, dark matter, dark energy, redshift, gravitational lensing, accretion disk
+Mercury, Venus, Earth, Mars, Jupiter, Saturn, Uranus, Neptune, Pluto, asteroid belt, Kuiper belt, Oort cloud, comet, meteor, eclipse, solstice, equinox, perihelion, aphelion, orbit, ecliptic, telescope, spectrograph

@@ -1,0 +1,10 @@
+# physics: mechanics, electromagnetism, quantum and thermal physics
+Schrödinger equation, wave function, Heisenberg uncertainty principle, quantum mechanics, superposition, entanglement, eigenstate, Hamiltonian, Planck's constant, quanta, photons, electron volt, spin, fermion, boson
+Maxwell's equations, electromagnetic, electric field, magnetic field, flux, Faraday's law, Lenz's law, Gauss's law, Ampère's law, Coulomb's law, permittivity, permeability, Lorentz force, inductance, capacitance
+Newton's laws, momentum, angular momentum, torque, moment of inertia, centripetal, centrifugal, kinetic energy, potential energy, conserved, conservation of energy, friction, coefficient, acceleration, velocity, displacement, vector, scalar
+thermodynamics, entropy, enthalpy, isolated system, adiabatic, isothermal, isobaric, Carnot cycle, heat engine, specific heat, latent heat, thermal conductivity, Boltzmann constant, Stefan-Boltzmann, black-body radiation
+photoelectric effect, Compton scattering, diffraction, interference, refraction, Snell's law, polarization, wavelength, frequency, amplitude, Doppler shift, redshift, blueshift, spectral lines, spectroscopy, laser, coherence
+relativity, special relativity, general relativity, Lorentz transformation, time dilation, length contraction, spacetime, speed of light, mass-energy equivalence, gravitational waves, event horizon, Schwarzschild radius
+nuclear fission, nuclear fusion, isotope, half-life, radioactivity, neutron, proton, quark, gluon, lepton, neutrino, muon, Higgs boson, Standard Model, particle accelerator, cyclotron
+fluid dynamics, Bernoulli's principle, viscosity, laminar flow, turbulent flow, Reynolds number, Navier-Stokes, buoyancy, Archimedes, pressure, pascal, newton, joule, watt, kelvin, coulomb, tesla, weber, henry, farad
+oscillation, simple harmonic motion, pendulum, resonance, damping, natural frequency, standing wave, harmonics, radial velocity, orbital mechanics, Kepler's laws, escape velocity

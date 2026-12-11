@@ -2,9 +2,11 @@
 # ui: whiptail when available on a terminal, otherwise plain prompts. ENCY_YES=1 takes every default.
 ENCY_YES=${ENCY_YES:-0}
 
+interactive() { [ -t 0 ] && [ -t 1 ]; }   # a person at a terminal
+
 ui_mode() {
   if [ "$ENCY_YES" = 1 ]; then echo auto
-  elif [ -t 0 ] && [ -t 1 ] && have whiptail && [ "${ENCY_PLAIN:-0}" != 1 ]; then echo whiptail
+  elif interactive && have whiptail && [ "${ENCY_PLAIN:-0}" != 1 ]; then echo whiptail
   else echo plain; fi
 }
 
@@ -60,4 +62,26 @@ ui_checklist() {
          read -r a || a=""; case "${a:-$([ "$s" = on ] && echo y || echo n)}" in [Yy]*) out+=("$t") ;; esac
        done; echo "${out[*]:-}" ;;
   esac
+}
+
+# ui_radio PROMPT DEFAULT TAG DESC [...] -> chosen tag: one choice, shown as a radio list
+ui_radio() {
+  local p=$1 def=$2 args=(); shift 2
+  case "$(ui_mode)" in
+    whiptail) while [ $# -gt 0 ]; do args+=("$1" "$2" "$([ "$1" = "$def" ] && echo on || echo off)"); shift 2; done
+              whiptail --title EncycloPIdia --radiolist "$p" 22 78 12 "${args[@]}" 3>&1 1>&2 2>&3 ;;
+    *) ui_menu "$p" "$def" "$@" ;;
+  esac
+}
+
+# ensure_tui: the setup screens need whiptail; offer to install it before the first question
+ensure_tui() {
+  local fam cmd pkg
+  [ "$(ui_mode)" = plain ] && interactive && [ "${ENCY_PLAIN:-0}" != 1 ] || return 0
+  fam=$(os_family); cmd=$(pkg_cmd "$fam") || return 0
+  case "$fam" in debian) pkg=whiptail ;; arch) pkg=libnewt ;; *) pkg=newt ;; esac
+  ui_yesno "The setup screens need whiptail. Install it now (sudo $cmd $pkg)? No = plain questions" y || return 0
+  if [ "$fam" = debian ]; then run sudo apt-get update || return 0; fi
+  # shellcheck disable=SC2086
+  run sudo $cmd $pkg || warn "whiptail was not installed; using plain questions"
 }

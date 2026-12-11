@@ -10,3 +10,8 @@ t_render_profile_tuned_reproduces_original() {   # golden: the 4 GB templates gi
   eq "$(render_profile qwen35-4b core 4096 /M | grep '^model')" "model /M/Qwen3.5-4B-UD-Q4_K_XL.gguf"; }
 t_render_profile_generic_and_low_vram() { out=$(render_profile qwen35-9b core 4096 /M); has "$out" "n-gpu-layers 16"; has "$out" "model /M/Qwen3.5-9B-UD-Q4_K_XL.gguf"
   has "$(render_profile qwen35-4b core 2048 /M)" "n-gpu-layers"; fails render_profile nope core 4096 /M; }
+t_rendered_model_paths_match_manifest() {  # profiles must point where step_models downloads (subdirs included)
+  for s in core fast abl uabl; do local id path
+    id=$(awk -F'\t' -v s="profiles/$s" '$10 == s { print $1; exit }' <(cat_rows))
+    path=$(render_profile "$id" "$s" 4096 /M | awk '$1 == "model" { print $2 }')
+    eq "$path" "/M/$(cat_field "$id" 7)"; done; }

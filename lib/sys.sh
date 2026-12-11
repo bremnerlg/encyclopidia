@@ -25,12 +25,31 @@ pkg_cmd() {
   esac
 }
 
-# pkg_list FAMILY: build and runtime packages EncycloPIdia needs (from manifests/packages.tsv)
-pkg_list() { awk -F'\t' -v f="$1" '$1 == f { print $2 }' "$ENCY_REPO/manifests/packages.tsv"; }
+# pkg_prepare FAMILY: make every listed package installable: refresh apt's lists; on RHEL, Rocky, AlmaLinux and
+# CentOS Stream, enable EPEL and CRB (libzim, xapian-core and sox live there). Run as root, or with sudo as the prefix.
+pkg_prepare() {
+  local sudo=${2:-}
+  case "$1" in
+    debian) run $sudo apt-get update ;;
+    fedora) case "$(os_id | awk '{ print $1 }')" in              # ID, not ID_LIKE: Rocky is "like" fedora
+              fedora) ;;
+              rhel)   # RHEL ships neither epel-release nor a "crb" repo id
+                local major; major=$( . "$ENCY_ROOT/etc/os-release" 2>/dev/null; echo "${VERSION_ID%%.*}" )
+                run $sudo dnf install -y "https://dl.fedoraproject.org/pub/epel/epel-release-latest-$major.noarch.rpm" || return 1
+                run $sudo subscription-manager repos --enable "codeready-builder-for-rhel-$major-$(arch)-rpms" ;;
+              *) run $sudo dnf install -y epel-release dnf-plugins-core || return 1
+                 run $sudo dnf config-manager --set-enabled crb ;;
+            esac ;;
+  esac
+}
+
+# pkg_list FAMILY [MANIFEST]: packages for that family from manifests/packages.tsv (or MANIFEST, e.g. voice-packages.tsv)
+pkg_list() { awk -F'\t' -v f="$1" '$1 == f { print $2 }' "$ENCY_REPO/manifests/${2:-packages.tsv}"; }
 
 ram_mib()  { awk '/^MemTotal:/ { print int($2 / 1024) }' "$ENCY_ROOT/proc/meminfo" 2>/dev/null || echo 0; }
 cpu_flag() { grep -qw "$1" "$ENCY_ROOT/proc/cpuinfo" 2>/dev/null; }
 arch()     { uname -m; }
+cpu_cores() { local n; n=$(grep -c '^processor' "$ENCY_ROOT/proc/cpuinfo" 2>/dev/null) || n=""; echo "${n:-$(nproc 2>/dev/null || echo 1)}"; }
 
 # disk_free_mib DIR: free space where DIR is (or would be) created
 disk_free_mib() {
@@ -39,30 +58,73 @@ disk_free_mib() {
   df -Pm "$d" | awk 'NR == 2 { print $4 }'
 }
 
-# gpu_vendor: nvidia | amd | intel | none
-gpu_vendor() {
-  if have nvidia-smi && nvidia-smi -L >/dev/null 2>&1; then echo nvidia; return; fi
-  local l; l=$(lspci 2>/dev/null | grep -iE 'vga|3d|display' || true)
-  case "$l" in
-    *NVIDIA*|*nvidia*) echo nvidia ;; *AMD*|*ATI*|*Radeon*) echo amd ;; *Intel*) echo intel ;; *) echo none ;;
-  esac
+is_musl() { ls "$ENCY_ROOT"/lib/ld-musl-* >/dev/null 2>&1; }   # Alpine: prebuilt glibc programs cannot run
+
+# Graphics devices are read from sysfs ($ENCY_ROOT/sys/bus/pci/devices), so the tests can fake any mix of cards.
+
+# nvidia_info: "bus<TAB>vram_mib<TAB>compute_capability<TAB>name" for each GPU the NVIDIA driver runs (bus as 01:00.0)
+nvidia_info() {
+  have nvidia-smi || return 0
+  nvidia-smi --query-gpu=pci.bus_id,memory.total,compute_cap,name --format=csv,noheader,nounits 2>/dev/null \
+    | awk -F', *' 'NF >= 4 { b = tolower($1); sub(/^[0-9a-f]+:/, "", b); printf "%s\t%d\t%s\t%s\n", b, $2, $3, $4 }'
 }
 
-# vram_mib: total VRAM of the first GPU, 0 when unknown or none
-vram_mib() {
-  local v=""
-  if have nvidia-smi; then v=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -n1 | tr -dc 0-9); fi
-  if [ -z "$v" ] && have rocm-smi; then
-    v=$(rocm-smi --showmeminfo vram --csv 2>/dev/null | awk -F, 'NR == 2 { print int($2 / 1048576) }')
-  fi
-  echo "${v:-0}"
+# nvidia_cuda_major: newest CUDA major version the NVIDIA driver supports (empty without the driver)
+nvidia_cuda_major() { nvidia-smi 2>/dev/null | grep -oE 'CUDA (UMD )?Version: *[0-9]+' | grep -oE '[0-9]+$' | head -n1 || true; }
+
+# pci_bar_mib DEVDIR: the largest memory window of a PCI device; on a card with resizable BAR this is its VRAM
+pci_bar_mib() {
+  local a b _ m=0
+  [ -f "$1/resource" ] || { echo 0; return; }
+  while read -r a b _; do
+    [ $((b)) -gt 0 ] || continue
+    [ $((b - a + 1)) -gt "$m" ] && m=$((b - a + 1))
+  done <"$1/resource"
+  echo $((m / 1048576))
 }
 
-# backend VENDOR: llama.cpp build to install (CUDA only when nvcc exists, else Vulkan; CPU without a GPU)
-backend() {
-  case "$1" in
-    nvidia) if have nvcc; then echo cuda; else echo vulkan; fi ;;
-    amd|intel) echo vulkan ;;
-    *) echo cpu ;;
-  esac
+# pci_name ADDR: the device name lspci gives, without the bus address and class
+pci_name() { have lspci || return 0; lspci -s "$1" 2>/dev/null | sed -E 's/^[^ ]+ [^:]+: //; s/ \(rev [0-9a-f]+\)$//' | head -n1 || true; }
+
+# gpu_list: one line per graphics device, best first: "addr<TAB>vendor<TAB>kind<TAB>vram_mib<TAB>cc<TAB>name"
+#   vendor nvidia | intel | amd; kind nvidia | igpu (built into the CPU, shares RAM) | arc | amd
+#   vram_mib is dedicated memory (0 = shares RAM, or unknown); cc is the CUDA compute capability ("-" = none)
+#   order: NVIDIA with its driver first, then most VRAM, then integrated, Arc, AMD
+gpu_list() {
+  local d addr bus ven kind vram cc name nv line rank
+  nv=$(nvidia_info)
+  for d in "$ENCY_ROOT"/sys/bus/pci/devices/*; do
+    [ -f "$d/class" ] || continue
+    case "$(cat "$d/class")" in 0x03*) ;; *) continue ;; esac
+    addr=$(basename "$d"); bus=${addr#*:}; vram=0; cc=-; name=""
+    case "$(cat "$d/vendor" 2>/dev/null)" in
+      0x10de) ven=nvidia; kind=nvidia
+              line=$(awk -F'\t' -v b="$bus" '$1 == b' <<<"$nv")
+              [ -z "$line" ] || IFS=$'\t' read -r _ vram cc name <<<"$line" ;;
+      0x8086) ven=intel; kind=igpu
+              if [ "${bus%%:*}" != 00 ]; then kind=arc; vram=$(pci_bar_mib "$d"); [ "$vram" -ge 1024 ] || vram=0; fi ;;
+      0x1002) ven=amd; kind=amd
+              if [ -f "$d/mem_info_vram_total" ]; then
+                vram=$(awk '{ print int($1 / 1048576) }' "$d/mem_info_vram_total")
+                [ "$vram" -ge 2048 ] || { kind=igpu; vram=0; }          # an APU's small carve-out: shares RAM
+              else
+                name=$(pci_name "$addr")
+                case "$name" in *Phoenix*|*Rembrandt*|*Renoir*|*Cezanne*|*Lucienne*|*Barcelo*|*Raphael*|*Strix*|*Krackan*|*"Hawk Point"*|*"Van Gogh"*|*Mendocino*|*Picasso*|*Raven*|*Granite*)
+                  kind=igpu ;;
+                esac
+              fi ;;
+      *) continue ;;
+    esac
+    [ -n "$name" ] || name=$(pci_name "$addr")
+    case "$kind" in nvidia) rank=$([ "$cc" != - ] && echo 0 || echo 4) ;; igpu) rank=1 ;; arc) rank=2 ;; *) rank=3 ;; esac
+    printf '%d %07d %d\t%s\t%s\t%s\t%s\t%s\t%s\n' "$([ "$rank" = 0 ] && echo 0 || echo 1)" $((9999999 - vram)) "$rank" \
+      "$addr" "$ven" "$kind" "$vram" "$cc" "${name:-$(case "$ven" in nvidia) echo NVIDIA ;; intel) echo Intel ;; *) echo AMD ;; esac) graphics ($kind)}"
+  done | LC_ALL=C sort | cut -f2-
+}
+
+# gpu_budget KIND VRAM_MIB RAM_MIB: memory a model may use on that device. An integrated GPU shares RAM, so it gets
+# half of it (and leaves at least 4 GB to the system); a card gets its VRAM.
+gpu_budget() {
+  if [ "$1" = igpu ]; then awk -v r="$3" 'BEGIN { b = int(r / 2); if (r - 4096 < b) b = r - 4096; print (b > 0 ? b : 0) }'
+  else echo "${2:-0}"; fi
 }
