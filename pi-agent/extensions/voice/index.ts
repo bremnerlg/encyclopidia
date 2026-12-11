@@ -2,13 +2,13 @@
  * voice: push-to-talk dictation and a classic robot voice for replies. All audio work is done by
  * ~/.local/bin/ency-voice (whisper.cpp or Superwhisper for speech recognition, espeak-ng and sox for the voice),
  * so nothing here touches the GPU or blocks the TUI.
- *  - alt+v   start dictating; press again to finish. The stop trigger (/voice stop) also ends it: by default a
- *            sentence followed by a long pause, or a stop phrase. The words go into the prompt box. End with
- *            "send it" to send, say "scratch that" to take the last dictation back.
- *  - alt+s   stop speaking, cancel a recording and leave conversation mode
+ *  - alt+v   start dictating; press again to finish. Dictation also ends by itself (/voice until): by default at
+ *            a pause after a sentence, or at a stop phrase. The words go into the prompt box. End with "send it"
+ *            to send, say "scratch that" to take the last dictation back.
+ *  - alt+s   stop speaking, cancel a recording and leave conversation mode (/voice stop does the same)
  *  - replies are spoken sentence by sentence while they stream (only the answer text: never thinking or tool output;
  *    code blocks and tables are described). A new prompt or Esc cuts the voice off.
- *  - /voice on|off|mute|status|test|selftest|preset NAME|speed WPM|brief on|off|autosend on|off|stop MODE|converse
+ *  - /voice shows what is on and how to change it; see SUBCOMMANDS for the rest
  *  - /say TEXT
  *  - pi --voice (or pi-local --voice) speaks replies for this session. Settings persist in
  *    ~/.config/encyclopidia/voice.json; until /voice on or off is used, VOICE_DEFAULT=on in
@@ -29,11 +29,28 @@ const BIN = process.env.ENCY_VOICE_BIN || (existsSync(INSTALLED) ? INSTALLED : "
 const SETTINGS = join(homedir(), ".config/encyclopidia/voice.json");
 // what is on screen, for the dictation prompt: ency-voice primes whisper with the terms of this conversation
 const CONTEXT = join(process.env.XDG_STATE_HOME || join(homedir(), ".local/state"), "ency-voice", "context.txt");
-const SUBCOMMANDS = ["on", "off", "mute", "status", "test", "selftest", "preset", "speed", "brief", "autosend", "stop", "converse"];
-const STOP_MODES: Record<string, string> = {
-  pause: "a sentence followed by a long pause, or a stop phrase",
-  phrase: "a stop phrase: \"send it\" or \"stop listening\"",
-  key: "only alt+v",
+// what each /voice subcommand does, for tab completion and the help panel
+const SUBCOMMANDS: Record<string, string> = {
+  on: "speak replies (saved)",
+  off: "stop speaking replies (saved)",
+  stop: "stop speaking now and cancel dictation (alt+s)",
+  mute: "silence for this session; /voice unmute brings it back",
+  unmute: "end /voice mute",
+  preset: "change the voice",
+  speed: "words per minute, or default",
+  brief: "speak only the first paragraph of long replies (toggle)",
+  autosend: "send dictation straight away instead of filling the prompt box (toggle)",
+  until: "what ends dictation: pause, phrase or key",
+  converse: "hands-free conversation (toggle)",
+  test: "hear the current voice",
+  check: "speak a sentence and recognize it: checks the whole voice setup",
+  status: "what is on, and how to change it",
+};
+// how dictation ends (the saved "stop" setting; VOICE_STOP for ency-voice)
+const UNTIL: Record<string, string> = {
+  pause: "at a pause after a sentence, or at a stop phrase",
+  phrase: "at a stop phrase: \"send it\" or \"stop listening\"",
+  key: "when alt+v is pressed again",
 };
 const TOOL_PHRASE: Record<string, string> = {
   lookup: "Checking the library.", lookup_open: "Reading a source.", bash: "Running a command.", read: "Reading a file.",
@@ -48,7 +65,7 @@ type Out = { code: number; out: string; err: string };
 function loadSettings(): Settings {
   // VOICE_DEFAULT (from the installer) applies until /voice on or off saves a choice
   const base: Settings = { speak: process.env.VOICE_DEFAULT === "on", preset: process.env.VOICE_PRESET || "robot", brief: false, autosend: false,
-    stop: process.env.VOICE_STOP && process.env.VOICE_STOP in STOP_MODES ? process.env.VOICE_STOP : "pause" };
+    stop: process.env.VOICE_STOP && process.env.VOICE_STOP in UNTIL ? process.env.VOICE_STOP : "pause" };
   try { return { ...base, ...JSON.parse(readFileSync(SETTINGS, "utf8")) }; } catch { return base; }
 }
 
@@ -86,7 +103,7 @@ export default function (pi: ExtensionAPI) {
   let drained: (() => void)[] = [];
   const freshChunker = () => new SentenceChunker({ brief: settings.brief });
   let chunker = freshChunker();
-  let presetNames: string[] | null = null;
+  let presetList: [string, string][] | null = null;   // name, description
   let warnedSilent = false;          // say "the voice is missing" once per session, not once per sentence
 
   // Stopping the voice does not stop the model: hush what is still streaming in.
@@ -219,18 +236,48 @@ export default function (pi: ExtensionAPI) {
 
   function setStatus(): void {
     let s: string | undefined;
-    if (rec && !transcribing) s = `● REC ${((Date.now() - rec.started) / 1000).toFixed(1)}s`;
+    if (rec && !transcribing) s = `● REC ${((Date.now() - rec.started) / 1000).toFixed(1)}s  alt+v finish · alt+s cancel`;
     else if (rec || transcribing) s = "… transcribing";
-    else if (speaking) s = `🔊 ${settings.preset}`;
+    else if (speaking) s = `🔊 ${settings.preset}  alt+s stop`;
+    else if (muted) s = "voice: muted";
     else if (speakOn()) s = `voice: ${settings.preset}`;
     try { ui?.setStatus("voice", s); } catch { /* no UI */ }
   }
 
-  function presets(): string[] {
-    if (presetNames) return presetNames;
+  function presetInfo(): [string, string][] {
+    if (presetList) return presetList;
     const r = spawnSync(BIN, ["presets"], { encoding: "utf8", timeout: 3000 });
-    presetNames = (r.stdout || "").split("\n").map((l) => l.split("\t")[0]).filter(Boolean);
-    return presetNames;
+    presetList = (r.stdout || "").split("\n").filter(Boolean).map((l) => { const [n, d = ""] = l.split("\t"); return [n, d]; });
+    return presetList;
+  }
+  const presets = () => presetInfo().map(([n]) => n);
+
+  /** /voice status: what is on, each with the command that changes it, then the engine's state */
+  async function statusPanel(): Promise<{ text: string; ok: boolean }> {
+    const r = await voice(["status"]);
+    const eng = Object.fromEntries(r.out.split("\n").map((l) => l.split("=", 2)).filter((kv) => kv.length === 2));
+    const replies = muted ? "muted for this session (/voice unmute)"
+      : speakOn() ? `spoken in the ${settings.preset} voice${settings.speed ? ` at ${settings.speed} words a minute` : ""}` +
+        `${settings.brief ? ", first paragraph only" : ""} (/voice off)`
+      : "not spoken (/voice on)";
+    const lines = [
+      `Replies: ${replies}`,
+      `Dictation: alt+v, which ends ${UNTIL[settings.stop]} (/voice until)`,
+      `Dictated words: ${settings.autosend ? "sent straight away" : "go into the prompt box"} (/voice autosend)`,
+      "alt+s or /voice stop: stop speaking and cancel dictation.  /voice converse: talk hands-free",
+    ];
+    if (r.code !== 0) lines.push(r.err || `ency-voice status failed (exit ${r.code})`);
+    else {
+      lines.push(`Speech recognition: ${eng.stt === "none" ? "not installed" : `${eng.stt}${eng.model ? ` (${eng.model.split("/").pop()})` : ""}`}`);
+      if (eng.espeak === "no") lines.push("espeak-ng is missing, so nothing can be spoken: re-run install.sh with voice on");
+    }
+    return { text: lines.join("\n"), ok: r.code === 0 && eng.espeak !== "no" && eng.stt !== "none" };
+  }
+
+  function stopAll(): void {
+    endConverse("conversation mode off");                           // first, so the listen loop does not resume
+    stopSpeech();
+    hushRun = !idle();                                              // the model may still be writing
   }
 
   const remember = (ctx: ExtensionContext) => { ui = ctx.ui; idle = () => ctx.isIdle(); };
@@ -307,57 +354,67 @@ export default function (pi: ExtensionAPI) {
 
   pi.registerShortcut("alt+s", {
     description: "Stop speaking, cancel dictation, end conversation mode",
-    handler: async (ctx) => {
-      remember(ctx);
-      endConverse("conversation mode off");                         // first, so the listen loop does not resume
-      stopSpeech();
-      hushRun = !idle();                                            // the model may still be writing
-    },
+    handler: async (ctx) => { remember(ctx); stopAll(); },
   });
 
   // ---------- commands ----------
   pi.registerCommand("voice", {
-    description: "Voice: on|off|mute|status|test|selftest|preset NAME|speed WPM|brief on|off|autosend on|off|stop pause|phrase|key|converse",
+    description: "Voice: /voice alone shows what is on and how to change it",
     getArgumentCompletions: (prefix) => {
       const [sub, arg = ""] = prefix.split(/\s+/, 2);
+      const pick = (vals: [string, string][]) =>
+        vals.filter(([v]) => v.startsWith(arg)).map(([v, d]) => ({ value: `${sub} ${v}`, label: v, description: d }));
       if (prefix.includes(" ")) {
-        if (sub === "preset") return presets().filter((p) => p.startsWith(arg)).map((p) => ({ value: `preset ${p}`, label: p }));
-        if (sub === "stop") return Object.keys(STOP_MODES).filter((m) => m.startsWith(arg)).map((m) => ({ value: `stop ${m}`, label: m, description: STOP_MODES[m] }));
-        if (sub === "brief" || sub === "autosend") return ["on", "off"].map((v) => ({ value: `${sub} ${v}`, label: v }));
+        if (sub === "preset") return pick(presetInfo().map(([n, d]) => [n, n === settings.preset ? `${d} (current)` : d]));
+        if (sub === "until") return pick(Object.entries(UNTIL));
+        if (sub === "brief" || sub === "autosend") return pick([["on", ""], ["off", ""]]);
+        if (sub === "speed") return pick([["default", "the preset's own speed"]]);
         return null;
       }
-      return SUBCOMMANDS.filter((s) => s.startsWith(sub)).map((s) => ({ value: s, label: s }));
+      return Object.entries(SUBCOMMANDS).filter(([s]) => s.startsWith(sub)).map(([s, d]) => ({ value: s, label: s, description: d }));
     },
     handler: async (args, ctx) => {
       remember(ctx);
-      const [sub = "status", arg = ""] = args.trim().split(/\s+/, 2);
-      const onOff = (v: string) => v === "on" || v === "yes" || v === "true";
+      const [first, arg = ""] = args.trim().split(/\s+/, 2);
+      const sub = first || "status";
+      // on/off, or a toggle with no argument
+      const flag = (cur: boolean) => (arg ? ["on", "yes", "true"].includes(arg) : !cur);
       switch (sub) {
         case "on": settings.speak = true; muted = false; saveSettings(settings); notify(`replies will be spoken (${settings.preset})`); break;
         case "off": settings.speak = false; sessionSpeak = false; saveSettings(settings); stopSpeech(); notify("replies will not be spoken"); break;
-        case "mute": muted = !muted; if (muted) stopSpeech(); notify(muted ? "voice muted for this session" : "voice unmuted"); break;
+        case "stop": stopAll(); break;
+        case "mute": muted = true; stopSpeech(); notify("voice muted for this session (/voice unmute)"); break;
+        case "unmute": muted = false; notify(speakOn() ? "voice unmuted" : "voice unmuted; replies are off (/voice on)"); break;
         case "preset":
-          if (!presets().includes(arg)) { notify(`presets: ${presets().join(", ")}`, arg ? "warning" : "info"); break; }
+          if (!presets().includes(arg)) {
+            notify(`voices: ${presets().map((p) => (p === settings.preset ? `${p} (current)` : p)).join(", ")}`, arg ? "warning" : "info");
+            break;
+          }
           settings.preset = arg; saveSettings(settings); enqueue([`Voice set to ${arg}.`]); break;
         case "speed": {
           const n = Number(arg);
-          if (!arg) { settings.speed = undefined; notify("speed: preset default"); }
-          else if (!Number.isFinite(n) || n < 80 || n > 450) { notify("speed is words per minute, 80 to 450", "warning"); break; }
-          else { settings.speed = n; notify(`speed: ${n} words per minute`); }
+          if (!arg) { notify(settings.speed ? `speed: ${settings.speed} words a minute (/voice speed default resets it)` : "speed: the preset's own"); break; }
+          if (arg === "default") { settings.speed = undefined; notify("speed: the preset's own"); }
+          else if (!Number.isFinite(n) || n < 80 || n > 450) { notify("speed is words per minute, 80 to 450, or default", "warning"); break; }
+          else { settings.speed = n; notify(`speed: ${n} words a minute`); }
           saveSettings(settings); break;
         }
-        case "brief": settings.brief = onOff(arg); saveSettings(settings); notify(`brief replies ${settings.brief ? "on" : "off"}`); break;
-        case "autosend": settings.autosend = onOff(arg); saveSettings(settings); notify(`dictation ${settings.autosend ? "sends straight away" : "goes into the prompt box"}`); break;
-        case "stop":
-          if (!(arg in STOP_MODES)) {
-            notify(`dictation stops on ${settings.stop}: ${STOP_MODES[settings.stop]}\n` +
-              Object.entries(STOP_MODES).map(([m, d]) => `  /voice stop ${m}: ${d}`).join("\n"), arg ? "warning" : "info");
+        case "brief":
+          settings.brief = flag(settings.brief); saveSettings(settings);
+          notify(settings.brief ? "long replies: only the first paragraph is spoken" : "replies are spoken in full"); break;
+        case "autosend":
+          settings.autosend = flag(settings.autosend); saveSettings(settings);
+          notify(`dictation ${settings.autosend ? "is sent straight away" : "goes into the prompt box"}`); break;
+        case "until":
+          if (!(arg in UNTIL)) {
+            notify(`dictation ends ${UNTIL[settings.stop]}\n` +
+              Object.entries(UNTIL).map(([m, d]) => `  /voice until ${m}: ${d}`).join("\n"), arg ? "warning" : "info");
             break;
           }
-          settings.stop = arg; saveSettings(settings); notify(`dictation stops on ${arg}: ${STOP_MODES[arg]}`); break;
+          settings.stop = arg; saveSettings(settings); notify(`dictation ends ${UNTIL[arg]}`); break;
         case "test": enqueue([`Voice check. This is the ${settings.preset} voice.`]); break;
-        case "selftest": {
-          notify("voice selftest running ...");
+        case "check": {
+          notify("checking the voice: speaking a sentence and recognizing it ...");
           const r = await voice(["selftest"]);
           notify((r.out + (r.err ? `\n${r.err}` : "")).trim() || `exit ${r.code}`, r.code === 0 ? "info" : "warning");
           break;
@@ -366,11 +423,9 @@ export default function (pi: ExtensionAPI) {
           if (converse) { endConverse("conversation mode off"); break; }
           converse = true; notify("conversation mode: speak after the beep; alt+s or \"stop listening\" to end");
           void converseListen(); break;
-        case "status": default: {
-          const r = await voice(["status"]);
-          notify(`${r.out || r.err}\nspeak replies=${speakOn() ? "yes" : "no"} brief=${settings.brief} autosend=${settings.autosend} stop=${settings.stop}` +
-            `${settings.speed ? ` speed=${settings.speed}` : ""}${muted ? " (muted)" : ""}`, r.code === 0 ? "info" : "warning");
-        }
+        case "status": { const p = await statusPanel(); notify(p.text, p.ok ? "info" : "warning"); break; }
+        default:
+          notify(`unknown: /voice ${sub}\n` + Object.entries(SUBCOMMANDS).map(([c, d]) => `  /voice ${c}: ${d}`).join("\n"), "warning");
       }
       setStatus();
     },

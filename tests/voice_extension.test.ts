@@ -54,7 +54,7 @@ case "$1" in
   listen) [ -n "\${VOICE_CONTEXT:-}" ] && cp "\$VOICE_CONTEXT" "${home}/context.seen"; cat "${heard}" ;;
   presets) printf 'robot\\tclassic\\ndalek\\tharsh\\n' ;;
   say) [ ! -e "${home}/slow" ] || sleep 5 ;;
-  status) echo stt=whisper ;;
+  status) printf 'stt=whisper\nmodel=/m/ggml-base.en-q8_0.bin\nespeak=yes\n' ;;
 esac
 `);
   chmodSync(bin, 0o755);
@@ -115,12 +115,13 @@ test("a typed prompt, alt+s and Esc stop the voice; with nothing playing nothing
   n = stops(); await emit("input", { source: "extension", text: "from dictation" }); assert.equal(stops(), n);
 });
 
-test("presets complete, and an unknown preset is refused", async () => {
+test("presets complete with descriptions, and an unknown preset is refused", async () => {
   const v = commands.get("voice")!;
-  assert.deepEqual(v.getArgumentCompletions!("preset da"), [{ value: "preset dalek", label: "dalek" }]);
+  assert.deepEqual(v.getArgumentCompletions!("preset da"), [{ value: "preset dalek", label: "dalek", description: "harsh" }]);
   assert.deepEqual(v.getArgumentCompletions!("pr").map((c: any) => c.value), ["preset"]);
+  assert.ok(v.getArgumentCompletions!("").every((c: any) => c.description));   // every subcommand says what it does
   await v.handler("preset bogus", ctx);
-  assert.match(notes.at(-1)!, /presets: robot, dalek/);
+  assert.match(notes.at(-1)!, /voices: robot \(current\), dalek/);
   await v.handler("preset dalek", ctx);
   await until(() => calls().some((c) => c.startsWith("say --preset dalek -- Voice set to dalek.")));
 });
@@ -181,8 +182,8 @@ test("conversation mode listens, sends, and ends on 'stop listening'", async () 
   assert.ok(calls().some((c) => c === "listen --stop pause --wait 20"));
 });
 
-test("the stop trigger is a saved setting passed to the engine", async () => {
-  await commands.get("voice")!.handler("stop phrase", ctx);
+test("what ends dictation (/voice until) is a saved setting passed to the engine", async () => {
+  await commands.get("voice")!.handler("until phrase", ctx);
   assert.equal(JSON.parse(readFileSync(join(home, ".config/encyclopidia/voice.json"), "utf8")).stop, "phrase");
   editor = "";
   writeFileSync(heard, "check the wiring, stop listening.\n");
@@ -190,9 +191,36 @@ test("the stop trigger is a saved setting passed to the engine", async () => {
   await until(() => editor !== "");
   assert.equal(editor, "check the wiring");                       // kept, not sent
   assert.ok(calls().some((c) => c === "listen --stop phrase"));
-  await commands.get("voice")!.handler("stop sometimes", ctx);
-  assert.match(notes.at(-1)!, /dictation stops on phrase/);
-  await commands.get("voice")!.handler("stop pause", ctx);
+  await commands.get("voice")!.handler("until sometimes", ctx);
+  assert.match(notes.at(-1)!, /dictation ends at a stop phrase/);
+  await commands.get("voice")!.handler("until pause", ctx);
+});
+
+test("/voice alone explains what is on; toggles, speed and mute say what they did", async () => {
+  const v = commands.get("voice")!;
+  await v.handler("", ctx);
+  assert.match(notes.at(-1)!, /^Replies: /);
+  assert.match(notes.at(-1)!, /Dictation: alt\+v, which ends at a pause/);
+  assert.match(notes.at(-1)!, /Speech recognition: whisper \(ggml-base\.en-q8_0\.bin\)/);
+  const brief = () => JSON.parse(readFileSync(join(home, ".config/encyclopidia/voice.json"), "utf8")).brief;
+  await v.handler("brief", ctx); assert.equal(brief(), true);      // no argument: toggle
+  await v.handler("brief", ctx); assert.equal(brief(), false);
+  await v.handler("speed 200", ctx); await v.handler("speed", ctx);
+  assert.match(notes.at(-1)!, /speed: 200 words a minute/);         // no argument: show, not reset
+  await v.handler("speed default", ctx); assert.match(notes.at(-1)!, /preset's own/);
+  await v.handler("on", ctx); await v.handler("mute", ctx); await v.handler("", ctx);
+  assert.match(notes.at(-1)!, /muted for this session/);
+  await v.handler("unmute", ctx); assert.equal(notes.at(-1), "voice unmuted");
+  await v.handler("bogus", ctx); assert.match(notes.at(-1)!, /unknown: \/voice bogus/);
+});
+
+test("/voice stop stops the voice like alt+s", async () => {
+  writeFileSync(join(home, "slow"), "");
+  const k = said().length; await commands.get("say")!.handler("Hold on.", ctx); await until(() => said().length > k);
+  const n = calls().filter((c) => c === "stop").length;
+  await commands.get("voice")!.handler("stop", ctx);
+  assert.equal(calls().filter((c) => c === "stop").length, n + 1);
+  rmSync(join(home, "slow"));
 });
 
 test("dictation is primed with the conversation on screen, without thinking or tool calls", async () => {

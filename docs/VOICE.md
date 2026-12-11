@@ -22,13 +22,16 @@ the model, so it works the same with every model in the `/model` picker (`tests/
 | Pi extension | `pi-agent/extensions/voice/` | `~/.pi/agent/extensions/voice/` |
 
 ## Using it in Pi
-- **alt+v** starts dictation and plays a rising beep. Press it again to finish, or let the stop trigger end it
-  (see below). The words are added to the prompt box, so you can check them before sending.
+- **alt+v** starts dictation and plays a rising beep. Press it again to finish, or let it end by itself (see
+  [What ends dictation](#what-ends-dictation)). The words are added to the prompt box, so you can check them
+  before sending.
   - End with "send it" to send straight away.
   - End with "stop listening" to stop at once; the words before it stay in the prompt box.
   - Say "scratch that" to take the last dictation back out of the prompt box.
-- **alt+s** stops the voice, cancels a recording and ends conversation mode. The rest of that run stays silent
-  even if the model is still writing.
+- **alt+s** (or `/voice stop`) stops the voice, cancels a recording and ends conversation mode. The rest of that
+  run stays silent even if the model is still writing.
+- The status bar shows the keys that apply: `● REC 3.2s  alt+v finish · alt+s cancel` while recording, and
+  `🔊 robot  alt+s stop` while speaking.
 - **Esc** stops the voice along with the model.
 - **Typing a new prompt** while it talks stops the voice. The rest of the reply that was streaming stays silent,
   and the answer to the new prompt is spoken.
@@ -41,32 +44,37 @@ the model, so it works the same with every model in the `/model` picker (`tests/
   - Units, symbols and hex are read out: "10 kΩ" becomes "10 kilohms", "±5%" becomes "plus or minus 5 percent",
     and "0x3FF4" becomes "hex 3 F F 4".
 
+`/voice` on its own shows what is on, each with the command that changes it. Tab completion lists every
+subcommand with a line on what it does. Settings marked saved last across sessions.
+
 | Command | Effect |
 |---|---|
-| `/voice on` / `/voice off` | speak replies in every session, or never (saved) |
-| `/voice mute` | silence for this session only; dictation still works |
-| `/voice preset NAME` | change the voice (tab completes; saved) |
-| `/voice speed WPM` | words per minute, 80 to 450; `/voice speed` alone returns to the preset's speed |
-| `/voice brief on` | speak only the first paragraph, then "Plus 3 more parts; see the screen." |
-| `/voice autosend on` | send dictation straight away instead of putting it in the prompt box |
-| `/voice stop pause` | the stop trigger (saved): `pause` (default), `phrase` or `key`; see below |
-| `/voice converse` | hands-free: listen, send, speak the reply, listen again. Ends with "stop listening", alt+s, Esc, or 20 s with nothing said. The microphone is off while the voice speaks |
-| `/voice test`, `/voice status`, `/voice selftest` | hear the voice, show the setup, run the end-to-end check |
+| `/voice on` / `/voice off` | speak replies, or stop speaking them (saved) |
+| `/voice stop` | stop speaking now and cancel dictation, like alt+s |
+| `/voice mute` / `/voice unmute` | silence for this session only; dictation still works |
+| `/voice preset NAME` | change the voice; `/voice preset` alone lists them and marks the current one (saved) |
+| `/voice speed WPM` | words per minute, 80 to 450; `/voice speed` alone shows it, `/voice speed default` returns to the preset's (saved) |
+| `/voice brief` | toggle: speak only the first paragraph, then "Plus 3 more parts; see the screen." `on` or `off` sets it (saved) |
+| `/voice autosend` | toggle: send dictation straight away instead of putting it in the prompt box (saved) |
+| `/voice until pause` | what ends dictation: `pause` (default), `phrase` or `key`; see below (saved) |
+| `/voice converse` | toggle hands-free mode: listen, send, speak the reply, listen again. Ends with "stop listening", alt+s, Esc, or 20 s with nothing said. The microphone is off while the voice speaks |
+| `/voice test` | hear the current voice |
+| `/voice check` | speak a sentence and recognize it, which checks the whole voice setup |
 | `/say TEXT` | say anything in the current voice |
 
-### The stop trigger
+### What ends dictation
 The recorder splits speech at every pause of 0.8 s (`VOICE_SEGMENT`) and transcribes each finished part while you
 go on talking. When the recording ends, only the last short part is left to transcribe, so the text arrives
-about a second later, however long you spoke. The stop trigger decides what ends the recording:
+about a second later, however long you spoke. `/voice until` decides what ends the recording:
 
-| Trigger | Ends when |
+| `/voice until` | Ends when |
 |---|---|
 | `pause` (default) | you have said something and then pause for 2 s (`VOICE_PAUSE`), or a part ends with a stop phrase |
 | `phrase` | a part ends with a stop phrase: "send it", "send that", "stop listening", "stop conversation", "goodbye", "scratch that". Pauses for thought do not end it |
 | `key` | only alt+v |
 
-alt+v, alt+s and Esc work with every trigger. Set the trigger with `/voice stop`, or for every program that uses
-`ency-voice` with `VOICE_STOP` in `~/.config/encyclopidia/env`. A noisy room keeps the recording open; raise
+alt+v, alt+s and Esc work with every setting. For every program that uses `ency-voice`, set it with `VOICE_STOP`
+in `~/.config/encyclopidia/env`. A noisy room keeps the recording open; raise
 `VOICE_LEVEL` (default 1%) so that the noise counts as quiet.
 
 To speak replies only for one session, start Pi with `pi-local --voice`. `/voice on` and `/voice off` are saved in
@@ -115,7 +123,7 @@ ency-voice selftest                            # espeak speaks a sentence, whisp
 | `VOICE_PRESET` | default voice |
 | `VOICE_SPEED` | words per minute; overrides the preset |
 | `VOICE_EARCONS=0` | no beeps |
-| `VOICE_STOP` | the stop trigger: `pause`, `phrase` or `key` |
+| `VOICE_STOP` | what ends dictation: `pause`, `phrase` or `key` (`/voice until` in Pi) |
 | `VOICE_PAUSE` | seconds of quiet after speech that end a recording with the `pause` trigger (default 2) |
 | `VOICE_SEGMENT` | the pause that closes a part, which is then transcribed (default 0.8) |
 | `VOICE_AUDIO_CTX` | whisper's audio window: `auto` fits it to each part, several times faster on short parts; `0` = always 30 s |
@@ -164,8 +172,8 @@ needs deleting.
   build and models stay, ready for a later yes.
 
 ## When something goes wrong
-- `/voice status` or `ency-voice status` shows what is found: the recognizer, espeak and sox.
-- `ency-voice selftest` checks recognition and every preset without a microphone.
+- `/voice` shows the recognizer in use and says when espeak-ng is missing; `ency-voice status` also lists sox.
+- `/voice check` in Pi, or `ency-voice selftest`, checks recognition and every preset without a microphone.
 - `ency-voice log` shows what was said.
 - A microphone that cannot be opened is reported as "recording failed …, check the microphone", not as silence.
 - Missing audio output is reported once, as "playback failed".
