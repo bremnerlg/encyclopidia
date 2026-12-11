@@ -68,7 +68,7 @@ t_write_env_voice_settings() { setup_voice_cfg; write_env; . "$ENCY_ENV"; eq "$V
   kv_set "$ENCY_CONFIG" VOICE no; write_env
   case "$(cat "$ENCY_ENV")" in *VOICE*) echo "voice settings without VOICE"; return 1 ;; esac; }
 
-t_step_stamp_reruns_voice_when_answers_change() { setup_voice_cfg; has "$(step_stamp voice)" "done:yes::::::base:auto:"; eq "$(step_stamp files)" done
+t_step_stamp_reruns_voice_when_answers_change() { setup_voice_cfg; has "$(step_stamp voice)" "done:yes::::::base:auto:"; eq "$(step_stamp verify)" done; has "$(step_stamp files)" "done:yes:qwen35-4b:skip:skip:skip:"
   mark_done voice; kv_set "$ENCY_CONFIG" VOICE_PRESETS "robot hal"; fails step_done voice
   mark_done voice; kv_set "$ENCY_CONFIG" VOICE_DOMAINS "maths"; fails step_done voice
   mark_done voice; step_done voice; kv_set "$ENCY_CONFIG" VOICE_MODEL small; fails step_done voice

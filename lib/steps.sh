@@ -43,10 +43,13 @@ step_stamp() {
     llama) echo "done:$(cfg BACKEND):$(cfg GPU)" ;;
     models) echo "done:$(cfg VRAM_MIB):$(cfg SLOT_core):$(cfg SLOT_fast):$(cfg SLOT_abl):$(cfg SLOT_uabl)" ;;
     voice) echo "done:$(cfg VOICE):$(cfg VOICE_DICTATION):$(cfg VOICE_SPEAK):$(cfg VOICE_PRESETS):$(cfg VOICE_PRESET):$(cfg VOICE_DOMAINS):$(cfg VOICE_MODEL):$(cfg VOICE_STT):$(cat \
-      "$ENCY_REPO"/pi-agent/extensions/voice/* "$ENCY_REPO/bin/ency-voice" "$ENCY_REPO"/manifests/voice* "$ENCY_REPO"/manifests/voice-vocab/* 2>/dev/null | cksum | cut -d' ' -f1)" ;;
+      "$ENCY_REPO"/pi-agent/extensions/voice/* "$ENCY_REPO/bin/ency-voice" "$ENCY_REPO"/manifests/voice*.tsv "$ENCY_REPO"/manifests/voice-vocab/* 2>/dev/null | cksum | cut -d' ' -f1)" ;;
+    files) echo "done:$(cfg VOICE):$(cfg SLOT_core):$(cfg SLOT_fast):$(cfg SLOT_abl):$(cfg SLOT_uabl):$(tree_sum "$ENCY_REPO/cartridges" "$ENCY_REPO/pi-agent" "$ENCY_REPO/bin")" ;;
     *) echo done ;;
   esac
 }
+# tree_sum DIR...: one checksum of every file under the folders (names and contents), so a changed file reruns its step
+tree_sum() { find "$@" -type f 2>/dev/null | LC_ALL=C sort | while IFS= read -r f; do printf '%s\n' "$f"; cat "$f"; done | cksum | cut -d' ' -f1; }
 step_done()  { [ "$(kv_get "$ENCY_STATE" "step_$1")" = "$(step_stamp "$1")" ]; }
 mark_done()  { [ "$ENCY_DRY_RUN" = 1 ] || kv_set "$ENCY_STATE" "step_$1" "$(step_stamp "$1")"; }
 
@@ -345,7 +348,7 @@ step_voice() {
   if [ "$(cfg VOICE)" != yes ]; then log "skipping voice (VOICE != yes)"; remove_voice_files; return; fi
   run mkdir -p "$share" "$ext" "$ENCY_HOME/.local/bin" || return 1
   run cp -a "$ENCY_REPO/pi-agent/extensions/voice/." "$ext/" || return 1
-  run cp "$ENCY_REPO/bin/ency-voice" "$ENCY_HOME/.local/bin/ency-voice" || return 1
+  run cp --remove-destination "$ENCY_REPO/bin/ency-voice" "$ENCY_HOME/.local/bin/ency-voice" || return 1
   voice_presets_file "$share/voices.tsv" || return 1
   run rm -rf "$share/vocab" "$share/vocab.txt" || return 1
   run cp -a "$ENCY_REPO/manifests/voice-vocab" "$share/vocab" || return 1

@@ -33,3 +33,8 @@ t_install_all_records_each_step_by_name() { setup_cfg; for st in $STEPS; do eval
   step_models() { s=clobbered; step=clobbered; f=x; u=x; }; install_all 2>/dev/null
   for st in $STEPS; do step_done "$st" || { echo "step $st not recorded"; return 1; }; done
   ! grep -q '^step_=' "$ENCY_STATE"; ! grep -q clobbered "$ENCY_STATE"; }
+t_files_step_reruns_when_repo_files_change() { local r="$TMP/repo" a b
+  mkdir -p "$r/bin" "$r/pi-agent" "$r/cartridges"; echo one >"$r/bin/tool"; a=$(tree_sum "$r/bin" "$r/pi-agent")
+  eq "$(tree_sum "$r/bin" "$r/pi-agent")" "$a"; echo two >"$r/bin/tool"; b=$(tree_sum "$r/bin" "$r/pi-agent"); [ "$a" != "$b" ]
+  echo x >"$r/pi-agent/new"; [ "$(tree_sum "$r/bin" "$r/pi-agent")" != "$b" ]
+  setup_cfg; ENCY_REPO="$r" mark_done files; ENCY_REPO="$r" step_done files; echo three >"$r/bin/tool"; ENCY_REPO="$r" fails step_done files; }

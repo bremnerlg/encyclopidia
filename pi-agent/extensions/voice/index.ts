@@ -10,8 +10,9 @@
  *    code blocks and tables are described). A new prompt or Esc cuts the voice off.
  *  - /voice on|off|mute|status|test|selftest|preset NAME|speed WPM|brief on|off|autosend on|off|stop MODE|converse
  *  - /say TEXT
- *  - pi --voice (or pi-local --voice) speaks replies for this session; VOICE_DEFAULT=on in
- *    ~/.config/encyclopidia/env does it for every session. Settings persist in ~/.config/encyclopidia/voice.json.
+ *  - pi --voice (or pi-local --voice) speaks replies for this session. Settings persist in
+ *    ~/.config/encyclopidia/voice.json; until /voice on or off is used, VOICE_DEFAULT=on in
+ *    ~/.config/encyclopidia/env speaks replies in every session.
  * Installed as extensions/voice/index.ts only when voice is chosen in install.sh; speech-text.ts holds the text rules
  * (tests/speech_text.test.ts). The voice does not depend on the model: it follows Pi's message stream, so every
  * model in the /model picker is spoken the same way. ENCY_VOICE_BIN points at another engine (tests).
@@ -45,7 +46,8 @@ type Settings = { speak: boolean; preset: string; speed?: number; brief: boolean
 type Out = { code: number; out: string; err: string };
 
 function loadSettings(): Settings {
-  const base: Settings = { speak: false, preset: process.env.VOICE_PRESET || "robot", brief: false, autosend: false,
+  // VOICE_DEFAULT (from the installer) applies until /voice on or off saves a choice
+  const base: Settings = { speak: process.env.VOICE_DEFAULT === "on", preset: process.env.VOICE_PRESET || "robot", brief: false, autosend: false,
     stop: process.env.VOICE_STOP && process.env.VOICE_STOP in STOP_MODES ? process.env.VOICE_STOP : "pause" };
   try { return { ...base, ...JSON.parse(readFileSync(SETTINGS, "utf8")) }; } catch { return base; }
 }
@@ -72,7 +74,7 @@ function voice(args: string[], env: Record<string, string> = {}, onChild?: (c: C
 
 export default function (pi: ExtensionAPI) {
   let settings = loadSettings();
-  let sessionSpeak = false;          // --voice or VOICE_DEFAULT=on, not persisted
+  let sessionSpeak = false;          // --voice: this session only
   let muted = false;                 // /voice mute: silence for this session only
   let ui: ExtensionContext["ui"] | undefined;
   let idle = () => true;
@@ -235,7 +237,7 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("session_start", async (_e, ctx) => {
     remember(ctx);
-    sessionSpeak = pi.getFlag("voice") === true || process.env.VOICE_DEFAULT === "on";
+    sessionSpeak = pi.getFlag("voice") === true;
     setStatus();
   });
 

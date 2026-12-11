@@ -52,6 +52,7 @@ the model, so it works the same with every model in the `/model` picker (`tests/
 | `/voice stop pause` | the stop trigger (saved): `pause` (default), `phrase` or `key`; see below |
 | `/voice converse` | hands-free: listen, send, speak the reply, listen again. Ends with "stop listening", alt+s, Esc, or 20 s with nothing said. The microphone is off while the voice speaks |
 | `/voice test`, `/voice status`, `/voice selftest` | hear the voice, show the setup, run the end-to-end check |
+| `/say TEXT` | say anything in the current voice |
 
 ### The stop trigger
 The recorder splits speech at every pause of 0.8 s (`VOICE_SEGMENT`) and transcribes each finished part while you
@@ -67,10 +68,10 @@ about a second later, however long you spoke. The stop trigger decides what ends
 alt+v, alt+s and Esc work with every trigger. Set the trigger with `/voice stop`, or for every program that uses
 `ency-voice` with `VOICE_STOP` in `~/.config/encyclopidia/env`. A noisy room keeps the recording open; raise
 `VOICE_LEVEL` (default 1%) so that the noise counts as quiet.
-| `/say TEXT` | say anything in the current voice |
 
-To speak replies only for one session, start Pi with `pi-local --voice`. To speak them in every session, put
-`VOICE_DEFAULT=on` in `~/.config/encyclopidia/env`. Settings are saved in `~/.config/encyclopidia/voice.json`.
+To speak replies only for one session, start Pi with `pi-local --voice`. `/voice on` and `/voice off` are saved in
+`~/.config/encyclopidia/voice.json`. Until either is used, `VOICE_DEFAULT` in `~/.config/encyclopidia/env` decides:
+the installer sets it to `on` when Spoken replies is ticked.
 
 ## Presets
 The presets are defined in `manifests/voices.tsv`, with the columns `name espeak_voice speed pitch sox_fx
