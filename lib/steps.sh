@@ -339,7 +339,7 @@ step_kiwix() {
     f=$(kiwix_latest "$dir" "$prefix"); [ -n "$f" ] || die "no $prefix dump found at $dir"
     fetch "$dir$f" "$(cfg DATA_DIR)/kiwix/$f" "$(kiwix_sha "$dir$f")"
   done
-  find "$(cfg DATA_DIR)/kiwix/" -maxdepth 1 -name '*.zim' 2>/dev/null | grep -q . \
+  [ -n "$(cfg KIWIX)" ] || [ -n "$(newest_zim "$(cfg DATA_DIR)/kiwix" "")" ] \
     || warn "no Kiwix archives chosen or found: the lookup can only search your books (re-run the wizard to add Wikipedia)"
 }
 

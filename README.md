@@ -20,8 +20,12 @@ Large or personal data never goes in the repo: models, ZIMs, indexes, books, ses
 Voice (optional): push-to-talk dictation and a robot voice for replies, see [docs/VOICE.md](docs/VOICE.md).
 
 ```bash
-git clone <this repo> encyclopidia && cd encyclopidia && ./install.sh
+git clone https://github.com/bremnerlg/encyclopidia.git && cd encyclopidia && ./install.sh
 ```
+
+It needs bash, git, sudo, and curl or wget; on an NVIDIA card it also needs the proprietary driver (`nvidia-smi`
+must work). The installer installs every other package it needs, only those that are missing, and asks for your
+sudo password once.
 
 The wizard asks where the model runs, which assistants to install, where your Kiwix files and books are, and which
 voice features you want. See [docs/INSTALL.md](docs/INSTALL.md) for `--yes`, `--dry-run`, and how to reproduce a

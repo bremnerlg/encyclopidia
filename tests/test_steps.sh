@@ -25,7 +25,9 @@ t_step_python() { setup_cfg; ENCY_DRY_RUN=1; out=$(step_python 2>&1); has "$out"
 t_step_kiwix() { setup_cfg; ENCY_DRY_RUN=1; kiwix_latest() { echo "${2}_2026-10.zim"; }; kiwix_sha() { echo "sha-of-$1"; }
   fetch() { echo "fetch $*"; }; out=$(step_kiwix 2>&1); has "$out" "electronics.stackexchange.com_en_all_2026-10.zim"
   has "$out" "sha-of-https://download.kiwix.org/zim/stack_exchange/electronics.stackexchange.com_en_all_2026-10.zim"
-  has "$out" "no Kiwix archives chosen or found"; mkdir -p "$TMP/data/kiwix"; touch "$TMP/data/kiwix/x.zim"
+  case "$out" in *"no Kiwix archives"*) echo "warned with archives chosen"; return 1 ;; esac
+  kv_set "$ENCY_CONFIG" KIWIX ""; has "$(step_kiwix 2>&1)" "no Kiwix archives chosen or found"
+  mkdir -p "$TMP/data/kiwix"; touch "$TMP/data/kiwix/x.zim"
   case "$(step_kiwix 2>&1)" in *"no Kiwix archives"*) echo "warned with an archive present"; return 1 ;; esac
   kv_set "$ENCY_CONFIG" KIWIX "bogus"; has "$(step_kiwix 2>&1)" "unknown Kiwix key"; kv_set "$ENCY_CONFIG" KIWIX ee; kiwix_latest() { :; }; fails step_kiwix; }
 t_kiwix_sha_reads_the_published_checksum() {
