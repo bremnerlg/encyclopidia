@@ -46,6 +46,36 @@ pkg_prepare() {
 # pkg_list FAMILY [MANIFEST]: packages for that family from manifests/packages.tsv (or MANIFEST, e.g. voice-packages.tsv)
 pkg_list() { awk -F'\t' -v f="$1" '$1 == f { print $2 }' "$ENCY_REPO/manifests/${2:-packages.tsv}"; }
 
+# pkg_missing FAMILY PKG...: the packages that are not installed, one per line (all of them for an unknown family)
+pkg_missing() {
+  local fam=$1 p; shift
+  case "$fam" in
+    arch) pacman -T "$@" 2>/dev/null || true ;;
+    debian) for p; do dpkg-query -W -f='${Status}\n' "$p" 2>/dev/null | grep -q 'ok installed' || echo "$p"; done ;;
+    fedora|suse) for p; do rpm -q --whatprovides "$p" >/dev/null 2>&1 || echo "$p"; done ;;
+    alpine) for p; do apk info -e "$p" >/dev/null 2>&1 || echo "$p"; done ;;
+    *) printf '%s\n' "$@" ;;
+  esac
+}
+
+# pkg_ensure WHAT PKG...: install the packages that are missing, with sudo unless run as root; WHAT is what needs them.
+# Nothing runs, and sudo asks for nothing, when they are all installed.
+pkg_ensure() {
+  local what=$1 fam cmd su=sudo missing; shift
+  fam=$(os_family)
+  missing=$(pkg_missing "$fam" "$@" | paste -sd' ' -)
+  [ -n "$missing" ] || return 0
+  cmd=$(pkg_cmd "$fam") || die "unknown distro: install $missing by hand ($what needs them), then re-run the installer"
+  [ "$(id -u)" != 0 ] || su=
+  if [ -n "$su" ] && [ "${ENCY_DRY_RUN:-0}" != 1 ] && [ ! -t 0 ] && ! sudo -n true 2>/dev/null; then
+    die "$what needs $missing: run the installer in a terminal so sudo can ask for your password"
+  fi
+  log "installing $missing for $what"
+  pkg_prepare "$fam" $su || return 1
+  # shellcheck disable=SC2086
+  run $su $cmd $missing
+}
+
 ram_mib()  { awk '/^MemTotal:/ { print int($2 / 1024) }' "$ENCY_ROOT/proc/meminfo" 2>/dev/null || echo 0; }
 cpu_flag() { grep -qw "$1" "$ENCY_ROOT/proc/cpuinfo" 2>/dev/null; }
 arch()     { uname -m; }

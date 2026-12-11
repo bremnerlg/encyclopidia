@@ -6,6 +6,9 @@ sha256_of() { if have sha256sum; then sha256sum "$1" | awk '{print $1}'; else sh
 # sha_ok FILE SHA: true if SHA is empty/"-" (unknown) or matches
 sha_ok() { [ -z "$2" ] || [ "$2" = - ] || [ "$(sha256_of "$1")" = "$2" ]; }
 
+# kiwix_sha URL: the sha256 Kiwix publishes next to an archive (URL.sha256); empty when there is none
+kiwix_sha() { { curl -fsL --max-time 60 "$1.sha256" 2>/dev/null || wget -qO- "$1.sha256" 2>/dev/null; } | awk 'NR == 1 && $1 ~ /^[0-9a-f]{64}$/ { print $1 }'; }
+
 # url_ok URL: the server answers 200 to a HEAD request (follows redirects)
 url_ok() {
   if have curl; then curl -fsIL --http1.1 --max-time 30 "$1" >/dev/null 2>&1

@@ -51,16 +51,25 @@ install it (`whiptail`, `newt` or `libnewt`); answer no to get plain questions i
    3. **Data folder** for downloads and search indexes (it can be on another disk).
    4. **Kiwix downloads:** Wikipedia maxi, nopic or mini; Stack Overflow; Electronics, German and Spanish Stack
       Exchange. The newest dump is found automatically, and anything already in the Kiwix folder is not offered.
+      Each download is checked against the sha256 that Kiwix publishes next to it. Wikipedia nopic holds the same
+      article text as maxi, which is all the lookup reads, in less than half the space.
 4. **Voice (optional, nothing ticked by default):** Dictation and Spoken replies are separate boxes. Then come the
    voices to install (a checklist of the presets in `manifests/voices.tsv`) and the default voice. With Dictation
    ticked, the wizard also asks for a speech recognition model (`tiny`, `base` or `small`), and whether to use
    Superwhisper when it is installed. See [VOICE.md](VOICE.md).
-5. **Options:** install the system packages with sudo, and build the search indexes now (Wikipedia takes hours, so
-   this is off by default).
-   - The package lists are in `manifests/packages.tsv`, plus `manifests/voice-packages.tsv` with voice.
-   - With the Vulkan build, the Vulkan loader and Mesa driver from `manifests/gpu-packages.tsv` are added.
+5. **Options:** build the search indexes now (Wikipedia takes hours, so this is off by default).
 
-The last screen sums up the answers and asks whether to install.
+The last screen sums up the answers, lists the system packages that are missing, and asks whether to install.
+
+## System packages
+The installer installs the distribution packages the answers need, and only the ones that are missing:
+- `manifests/packages.tsv`: build tools, Python, and the libzim and Xapian libraries the lookup compiles against.
+- `manifests/voice-packages.tsv`, with voice: espeak-ng and sox.
+- `manifests/gpu-packages.tsv`, with the Vulkan build: the Vulkan loader and Mesa driver.
+
+It uses sudo, which asks for your password once, so run it in a terminal. When everything is installed already, it
+runs no sudo at all. As root it calls the package manager directly. On a distribution it does not know, it warns
+and goes on; install the packages from those lists yourself.
 
 Books are only linked, never copied or modified; a book that disappears simply drops out of the next index build.
 
@@ -100,7 +109,7 @@ The prebuilt builds are pinned by sha256 in `manifests/llama-assets.tsv` for `LL
   SLOT_uabl=skip
   ```
 
-  The other answers (folders, Kiwix, voice, packages) carry over as they are.
+  The other answers (folders, Kiwix, voice) carry over as they are.
 - **Hand-picked hardware:** `BACKEND` can be set to `cuda13`, `cuda12`, `cuda` (built from source), `vulkan` or
   `cpu`.
 
@@ -110,7 +119,12 @@ The steps run in this order: `packages files llama models node_pi python kiwix l
   assistants or voice answers redoes them on the next run.
 - `voice` installs the voice only when it was chosen, and removes it otherwise. It also runs again when the repo's
   voice files change.
+- `files` runs again when anything under `bin/`, `pi-agent/` or `cartridges/` changes.
+- `lookup` checks first that its tools compile against libzim and Xapian, and installs those libraries when they
+  are missing. It runs again until all of its tools are built, and whenever their sources change.
 - When voice is on, `verify` also runs `ency-voice selftest`.
+- Every run ends with a lookup report: the archives the lookup can search, and a warning when the search tools or a
+  Wikipedia archive are missing.
 - Finished steps are recorded in `~/.local/state/encyclopidia/state`, so re-running `install.sh` resumes after a
   failure.
 - To redo a step, delete its line from that file.
@@ -123,7 +137,9 @@ Everything installs to the same places as on the original machine, so all the sc
 - `~/.local/share/llm-models`
 - `~/.local/opt/llama.cpp-<tag>`
 
-Machine-specific paths are in `~/.config/encyclopidia/env`, which `qwen-server` and `pi-local` read.
+Machine-specific paths are in `~/.config/encyclopidia/env`, which `qwen-server`, `pi-local` and the lookup read.
+The lookup's reranker and query embedder run on the same llama.cpp build and device as the assistant (`LLAMA_DIR`,
+`LLAMA_DEVICE`).
 
 Start it with `pi-local`.
 

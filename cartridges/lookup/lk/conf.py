@@ -1,15 +1,44 @@
 """Paths, ports and tunable numbers. Everything mutable is local; indexes and archives are read-only."""
-import json, os
+import glob, json, os, re
 
 HOME = os.path.expanduser("~")
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
-BOOKS = os.environ.get("LOOKUP_BOOKS", f"{HOME}/Documents/shared/Notes/Books")
+
+
+def env_file(path=f"{HOME}/.config/encyclopidia/env"):
+    """KEY="value" lines of the installer's env file, so a plain shell gets the installed folders and device too."""
+    found = {}
+    try:
+        for line in open(path):
+            m = re.match(r'^([A-Z_][A-Z0-9_]*)="?([^"]*)"?$', line.strip())
+            if m: found[m[1]] = m[2]
+    except OSError:
+        pass
+    return found
+
+
+_ENV = env_file()
+
+
+def setting(key, default=""):
+    """The environment first, then the installer's env file, then DEFAULT."""
+    return os.environ.get(key) or _ENV.get(key) or default
+
+
+def llama_dir():
+    """The llama.cpp build the installer chose (LLAMA_DIR); without one, the first build found."""
+    builds = sorted(glob.glob(f"{HOME}/.local/opt/llama.cpp-*/*/llama-*/llama-server") + glob.glob(f"{HOME}/.local/opt/llama.cpp-*/*/llama-server"))
+    return setting("LLAMA_DIR", os.path.dirname(builds[0]) if builds else "")
+
+
+BOOKS = setting("LOOKUP_BOOKS", f"{HOME}/Documents/notes/Books")
 ZIMS, INDEX = f"{BOOKS}/kiwix", f"{BOOKS}/index"
 MODELS = os.environ.get("LOOKUP_MODELS", f"{HOME}/.local/share/llm-models/lookup")
 STATE = f"{HOME}/.local/state/lookup"
 RUN = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
 SOCK = f"{RUN}/lookupd.sock"
-LLAMA = f"{HOME}/.local/opt/llama.cpp-b12580/cuda/llama-b12580"
+LLAMA = llama_dir()
+LLAMA_DEVICE = setting("LLAMA_DEVICE")                # e.g. CUDA0 or Vulkan1: the GPU the installer chose
 LLM, RERANK, EMBED = 9931, 9932, 9933            # model server (existing), reranker, query embedder
 RERANK_EN, RERANK_ML = "gte-reranker-modernbert-base-Q8_0.gguf", "multilingual-reranker-small-v1.2-Q8_0.gguf"
 EMBED_MODEL = "bekko-embedding-v1-a25m-Q8_0.gguf"

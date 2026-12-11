@@ -39,7 +39,7 @@ The detected topic's PROMPT.md is injected as a hidden message (CART_DOCTRINE=0 
 Model-written code always runs inside a bubblewrap sandbox: no network, home folder hidden, time/memory limits.
 
 ## Your books
-All books live in ~/Documents/shared/Notes/Books. After adding books:
+All books live in ~/Documents/notes/Books. After adding books:
     books-index && kb build && library-map   # extract text, re-index (~15 s plus extraction), refresh the
                                              # library map in ~/.pi/agent/AGENTS.md
 

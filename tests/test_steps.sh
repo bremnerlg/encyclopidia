@@ -1,8 +1,12 @@
 t_paths_cfg_slot_model() { setup_cfg; has "$(models_dir)" .local/share/llm-models; has "$(llama_dir cpu)" "llama.cpp-$LLAMA_TAG/cpu/llama-$LLAMA_TAG"
   eq "$(cfg BACKEND)" cpu; eq "$(slot_model core)" qwen35-4b; eq "$(slot_model fast)" ""; }
 t_step_done_mark_done() { setup_cfg; fails step_done files; mark_done files; step_done files; ENCY_DRY_RUN=1; mark_done llama; fails step_done llama; }
-t_step_packages() { setup_cfg; step_packages 2>/dev/null; kv_set "$ENCY_CONFIG" PACKAGES yes; fake_root debian; stub sudo 'echo "$@" >>"$TMP/sudo"'
-  step_packages 2>/dev/null; has "$(cat "$TMP/sudo")" "apt-get install -y build-essential"; fake_root nixos; fails step_packages; }
+t_step_packages_installs_only_missing_packages() { setup_cfg; fake_root debian; stub sudo 'echo "$@" >>"$TMP/sudo"'; stub dpkg-query 'echo "install ok installed"'
+  step_packages 2>/dev/null; [ ! -e "$TMP/sudo" ] || { echo "sudo with every package installed"; return 1; }
+  stub dpkg-query '[ "$3" = cmake ] || echo "install ok installed"'; step_packages 2>/dev/null
+  has "$(cat "$TMP/sudo")" "apt-get update"; has "$(cat "$TMP/sudo")" "apt-get install -y cmake"
+  case "$(cat "$TMP/sudo")" in *build-essential*) echo "installed packages reinstalled"; return 1 ;; esac
+  fake_root nixos; has "$(step_packages 2>&1)" "unknown distro"; }
 t_copy_tree_and_step_files_keep_runtime_data() { setup_cfg; mkdir -p "$HOME/.pi/agent/sessions"; echo secret >"$HOME/.pi/agent/auth.json"
   step_files 2>/dev/null; [ -f "$HOME/.pi/agent/extensions/loop-guard.ts" ]; [ -x "$HOME/.local/bin/qwen-server" ]; [ -d "$HOME/.local/share/cartridges/lookup" ]
   eq "$(cat "$HOME/.pi/agent/auth.json")" secret; copy_tree "$TMP/data2" "$TMP/x" 2>/dev/null || true
@@ -18,18 +22,25 @@ t_step_models_dry_and_real() { setup_cfg; mkdir -p "$TMP/seed"; for f in Qwen3.5
 t_step_node_pi() { setup_cfg; ENCY_DRY_RUN=1; arch() { echo x86_64; }; out=$(step_node_pi 2>&1); has "$out" "node-v$NODE_VERSION-linux-x64.tar.xz"; has "$out" "$PI_PACKAGE@$PI_VERSION"
   arch() { echo aarch64; }; has "$(step_node_pi 2>&1)" linux-arm64; arch() { echo riscv64; }; fails step_node_pi; }
 t_step_python() { setup_cfg; ENCY_DRY_RUN=1; out=$(step_python 2>&1); has "$out" "python3 -m venv"; has "$out" requirements.txt; }
-t_step_kiwix() { setup_cfg; ENCY_DRY_RUN=1; kiwix_latest() { echo "${2}_2026-10.zim"; }; out=$(step_kiwix 2>&1); has "$out" "electronics.stackexchange.com_en_all_2026-10.zim"
+t_step_kiwix() { setup_cfg; ENCY_DRY_RUN=1; kiwix_latest() { echo "${2}_2026-10.zim"; }; kiwix_sha() { echo "sha-of-$1"; }
+  fetch() { echo "fetch $*"; }; out=$(step_kiwix 2>&1); has "$out" "electronics.stackexchange.com_en_all_2026-10.zim"
+  has "$out" "sha-of-https://download.kiwix.org/zim/stack_exchange/electronics.stackexchange.com_en_all_2026-10.zim"
+  has "$out" "no Kiwix archives chosen or found"; mkdir -p "$TMP/data/kiwix"; touch "$TMP/data/kiwix/x.zim"
+  case "$(step_kiwix 2>&1)" in *"no Kiwix archives"*) echo "warned with an archive present"; return 1 ;; esac
   kv_set "$ENCY_CONFIG" KIWIX "bogus"; has "$(step_kiwix 2>&1)" "unknown Kiwix key"; kv_set "$ENCY_CONFIG" KIWIX ee; kiwix_latest() { :; }; fails step_kiwix; }
-t_step_lookup_and_verify() { setup_cfg; ENCY_DRY_RUN=1; out=$(step_lookup 2>&1); has "$out" "make -C"; has "$out" "index build deferred"
+t_kiwix_sha_reads_the_published_checksum() {
+  stub curl 'case "$*" in *.sha256*) echo "$(printf %064d 7)  x.zim";; esac'; eq "$(kiwix_sha https://h/x.zim)" "$(printf %064d 7)"
+  stub curl 'echo "<html>not found</html>"'; eq "$(kiwix_sha https://h/x.zim)" ""; }
+t_step_lookup_and_verify() { setup_cfg; ENCY_DRY_RUN=1; lookup_libs_ok() { :; }; out=$(step_lookup 2>&1); has "$out" "make -C"; has "$out" "index build deferred"
   kv_set "$ENCY_CONFIG" LOOKUP_BUILD yes; has "$(step_lookup 2>&1)" lookup-build; has "$(step_verify 2>&1)" "qwen-server start"; }
-t_step_lookup_build_failure_is_fatal() { setup_cfg; local d="$HOME/.local/share/cartridges/lookup"
+t_step_lookup_build_failure_is_fatal() { setup_cfg; local d="$HOME/.local/share/cartridges/lookup"; lookup_libs_ok() { :; }
   mkdir -p "$d/src" "$d/bin"; printf 'all:\n\t@false\n' >"$d/src/Makefile"; fails step_lookup
   printf 'all:\n\t@true\n' >"$d/src/Makefile"; fails step_lookup; touch "$d/bin"/{lkbuild,lkdump,lookupd,lkbooks}; chmod +x "$d/bin"/*
   step_lookup 2>/dev/null; }
-t_install_all_resumes() { setup_cfg; for s in $STEPS; do eval "step_$s() { echo $s >>\"\$TMP/ran\"; }"; done; step_kiwix() { return 1; }
+t_install_all_resumes() { setup_cfg; lookup_tools_ok() { :; }; for s in $STEPS; do eval "step_$s() { echo $s >>\"\$TMP/ran\"; }"; done; step_kiwix() { return 1; }
   fails install_all; has "$(cat "$TMP/ran")" python; step_kiwix() { echo kiwix >>"$TMP/ran2"; }; : >"$TMP/ran"; install_all 2>/dev/null
   eq "$(cat "$TMP/ran" | tr '\n' ' ')" "lookup voice verify "; eq "$(cat "$TMP/ran2")" kiwix; }
-t_install_all_records_each_step_by_name() { setup_cfg; for st in $STEPS; do eval "step_$st() { :; }"; done
+t_install_all_records_each_step_by_name() { setup_cfg; lookup_tools_ok() { :; }; for st in $STEPS; do eval "step_$st() { :; }"; done
   step_models() { s=clobbered; step=clobbered; f=x; u=x; }; install_all 2>/dev/null
   for st in $STEPS; do step_done "$st" || { echo "step $st not recorded"; return 1; }; done
   ! grep -q '^step_=' "$ENCY_STATE"; ! grep -q clobbered "$ENCY_STATE"; }
@@ -38,3 +49,21 @@ t_files_step_reruns_when_repo_files_change() { local r="$TMP/repo" a b
   eq "$(tree_sum "$r/bin" "$r/pi-agent")" "$a"; echo two >"$r/bin/tool"; b=$(tree_sum "$r/bin" "$r/pi-agent"); [ "$a" != "$b" ]
   echo x >"$r/pi-agent/new"; [ "$(tree_sum "$r/bin" "$r/pi-agent")" != "$b" ]
   setup_cfg; ENCY_REPO="$r" mark_done files; ENCY_REPO="$r" step_done files; echo three >"$r/bin/tool"; ENCY_REPO="$r" fails step_done files; }
+
+t_lookup_rebuilds_missing_tools_and_installs_the_libraries() { setup_cfg; local d="$HOME/.local/share/cartridges/lookup/bin"
+  # a stamp from a build that never finished does not count: the step runs again until the tools exist
+  has "$(step_stamp lookup)" ":missing:"; mkdir -p "$d"; touch "$d"/{lkbuild,lkdump,lookupd,lkbooks}; chmod +x "$d"/*
+  lookup_tools_ok; has "$(step_stamp lookup)" ":built:"; rm "$d/lookupd"; fails lookup_tools_ok
+  eq "$(lookup_lib_packages arch)" "libzim xapian-core"; eq "$(lookup_lib_packages debian)" "libzim-dev libxapian-dev"
+  stub g++ 'cat >/dev/null; exit 1'; fails lookup_libs_ok; stub g++ 'cat >"$TMP/compiled"; exit 0'; lookup_libs_ok; has "$(cat "$TMP/compiled")" "zim/archive.h"
+  # missing headers: the step installs the libraries itself; still broken after that, it stops and says why
+  stub g++ 'exit 1'; fake_root arch; stub pacman 'shift; printf "%s\n" "$@"; exit 127'; stub sudo 'echo "$@" >>"$TMP/sudo"'
+  local out; out=$( (step_lookup) 2>&1) && return 1
+  has "$(cat "$TMP/sudo")" "pacman -S --needed --noconfirm libzim xapian-core"; has "$out" "cannot compile against libzim and Xapian"
+  ENCY_DRY_RUN=1; has "$(step_lookup 2>&1)" "[dry-run] sudo pacman -S --needed --noconfirm libzim xapian-core"; }
+
+t_lookup_report_names_sources_and_missing_wikipedia() { setup_cfg; local out z="$TMP/data/kiwix"
+  out=$(set -e; lookup_report 2>&1; echo finished); has "$out" finished; has "$out" "lookupd is missing"; has "$out" "no Wikipedia archive in $z"
+  mkdir -p "$z"; touch "$z/wikipedia_en_all_nopic_2026-06.zim" "$z/electronics.stackexchange.com_en_all_2026-10.zim"
+  out=$(lookup_report 2>&1); has "$out" "Wikipedia from wikipedia_en_all_nopic_2026-06.zim"; has "$out" "Electronics SE from electronics"
+  case "$out" in *"no Wikipedia"*) echo "warned with Wikipedia present"; return 1 ;; esac; }

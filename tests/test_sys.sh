@@ -16,3 +16,17 @@ t_pkg_prepare_refreshes_apt_and_enables_epel() { stub sudo 'echo "$@" >>"$TMP/su
   fake_root rocky "rhel centos fedora"; pkg_prepare fedora sudo 2>/dev/null
   has "$(cat "$TMP/sudo")" "dnf install -y epel-release dnf-plugins-core"; has "$(cat "$TMP/sudo")" "dnf config-manager --set-enabled crb"
   : >"$TMP/sudo"; pkg_prepare arch sudo; eq "$(cat "$TMP/sudo")" ""; }
+t_pkg_missing_asks_each_package_manager() {
+  stub pacman 'shift; for p; do [ "$p" = sox ] && echo "$p"; done; exit 127'; eq "$(pkg_missing arch espeak-ng sox)" sox
+  stub dpkg-query '[ "$3" = sox ] || echo "install ok installed"'; eq "$(pkg_missing debian espeak-ng sox)" sox
+  stub rpm '[ "$3" != sox ]'; eq "$(pkg_missing fedora espeak-ng sox)" sox; eq "$(pkg_missing suse sox)" sox
+  stub apk '[ "$3" != sox ]'; eq "$(pkg_missing alpine espeak-ng sox)" sox
+  eq "$(pkg_missing unknown a b | paste -sd' ' -)" "a b"; }
+t_pkg_ensure_installs_only_what_is_missing() { fake_root arch; stub sudo 'echo "$@" >>"$TMP/sudo"'
+  stub pacman 'shift; for p; do [ "$p" = sox ] && echo "$p"; done; exit 127'
+  out=$(pkg_ensure "the voice" espeak-ng sox 2>&1); has "$out" "installing sox for the voice"
+  has "$(cat "$TMP/sudo")" "pacman -S --needed --noconfirm sox"; case "$(cat "$TMP/sudo")" in *espeak*) echo "reinstalled espeak-ng"; return 1 ;; esac
+  : >"$TMP/sudo"; pkg_ensure "the voice" espeak-ng 2>/dev/null; eq "$(cat "$TMP/sudo")" ""
+  # no terminal and no cached sudo password: stop with the reason instead of failing inside sudo
+  stub sudo 'exit 1'; fails pkg_ensure "the voice" sox
+  stub sudo 'echo "$@" >>"$TMP/sudo"'; fake_root nixos; fails pkg_ensure "the voice" sox; }

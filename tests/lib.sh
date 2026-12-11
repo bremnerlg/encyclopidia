@@ -28,5 +28,5 @@ laptop() { fake_root debian; printf 'MemTotal: 16000000 kB\n' >"$ENCY_ROOT/proc/
   stub lspci 'echo "00:02.0 VGA compatible controller: Intel Corporation UHD Graphics (rev 05)"'; arch() { echo x86_64; }; }
 # setup_cfg: a minimal answers file (CPU, Normal only, Electronics Stack Exchange) and private install paths
 setup_cfg() { ENCY_CONFIG="$TMP/answers.env"; export ENCY_HOME="$HOME" ENCY_STATE="$TMP/state" ENCY_ENV="$TMP/env"
-  for kv in "DATA_DIR=$TMP/data" VRAM_MIB=4096 BACKEND=cpu SLOT_core=qwen35-4b SLOT_fast=skip SLOT_abl=skip SLOT_uabl=skip "KIWIX=ee" PACKAGES=no LOOKUP_BUILD=no; do
+  for kv in "DATA_DIR=$TMP/data" VRAM_MIB=4096 BACKEND=cpu SLOT_core=qwen35-4b SLOT_fast=skip SLOT_abl=skip SLOT_uabl=skip "KIWIX=ee" LOOKUP_BUILD=no; do
     kv_set "$ENCY_CONFIG" "${kv%%=*}" "${kv#*=}"; done; }

@@ -310,7 +310,7 @@ Phases 1-3 already give the search engine. Each later phase is independent.
 
 ## 11. Decisions (taken 2026-12-01)
 
-1. **All indexes live next to the data** in `~/Documents/shared/Notes/Books/index/`, book-derived ones included. They are
+1. **All indexes live next to the data** in `~/Documents/notes/Books/index/`, book-derived ones included. They are
    immutable, portable files keyed by archive UUID, built in a local scratch directory and moved in atomically.
 2. **The archives stay MEGA-synced**: they are used on several machines and storage is not a concern.
 3. **Default mode: accurate** (jury of sources on every factual answer).

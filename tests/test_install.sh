@@ -1,7 +1,7 @@
 t_default_for_picks_largest_fitting() { eq "$(default_for core 4096 16000)" qwen35-4b; eq "$(default_for core 8192 32000)" qwen35-9b
   eq "$(default_for core 24576 64000)" qwen35-35b-a3b; eq "$(default_for abl 4096 16000)" qwen35-4b-heretic; eq "$(default_for uabl 4096 16000)" qwen35-4b-heretic-zuzett; mkdir -p "$TMP/s"; : >"$TMP/s/Qwen3.5-4B-heretic-coder3101-Q4_K_M.gguf"; eq "$(ENCY_SEED_DIR=$TMP/s default_for uabl 4096 16000)" qwen35-4b-heretic-uabl; eq "$(default_for nothing 4096 16000)" skip; }
 t_wizard_auto_writes_answers() { ENCY_YES=1; ENCY_CONFIG="$TMP/a.env"; laptop
-  wizard 2>/dev/null; for k in DATA_DIR VRAM_MIB BACKEND SLOT_core SLOT_fast SLOT_abl SLOT_uabl KIWIX PACKAGES LOOKUP_BUILD; do [ -n "$(kv_get "$ENCY_CONFIG" $k)" ] || { echo "missing $k"; return 1; }; done
+  wizard 2>/dev/null; for k in DATA_DIR VRAM_MIB BACKEND SLOT_core SLOT_fast SLOT_abl SLOT_uabl KIWIX LOOKUP_BUILD; do [ -n "$(kv_get "$ENCY_CONFIG" $k)" ] || { echo "missing $k"; return 1; }; done
   grep -q '^KIWIX_DIR=$' "$ENCY_CONFIG" || { echo "missing KIWIX_DIR"; return 1; }
   grep -q '^BOOKS_DIR=$' "$ENCY_CONFIG" || { echo "missing BOOKS_DIR"; return 1; }
   eq "$(kv_get "$ENCY_CONFIG" SLOT_core)" qwen35-4b; eq "$(kv_get "$ENCY_CONFIG" KIWIX)" "wpn ee"; eq "$(kv_get "$ENCY_CONFIG" LOOKUP_BUILD)" no
@@ -80,8 +80,8 @@ t_guess_books_dir_layouts() {
   eq "$(guess_books_dir "$TMP/lib")" "$TMP/lib"
   eq "$(guess_books_dir '')" ''
   eq "$(guess_books_dir "$TMP/plain")" ''
-  mkdir -p "$HOME/Documents/shared/Notes/Books"
-  eq "$(guess_books_dir "$TMP/plain")" "$HOME/Documents/shared/Notes/Books"
+  mkdir -p "$HOME/Documents/notes/Books"
+  eq "$(guess_books_dir "$TMP/plain")" "$HOME/Documents/notes/Books"
 }
 
 t_pick_books_writes_selection() {

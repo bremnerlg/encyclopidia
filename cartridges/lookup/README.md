@@ -41,7 +41,7 @@ open the source: `lookup open wp:Lake_Baikal#11` or the `lookup_open` tool.
 
 | What | Where |
 |---|---|
-| Indexes (shared, synced, read-only) | `~/Documents/shared/Notes/Books/index/<source>/` with `manifest.json` |
+| Indexes (shared, synced, read-only) | `~/Documents/notes/Books/index/<source>/` with `manifest.json` |
 | Code | `~/.local/share/cartridges/lookup/` (`lk/` Python, `src/` C++, `pi/index.ts`, `bin/`) |
 | Pi extension | `~/.pi/agent/extensions/lookup/index.ts` (copy of `pi/index.ts`) |
 | Models | `~/.local/share/llm-models/lookup/` (pinned in `SHA256SUMS`) |

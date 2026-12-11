@@ -183,28 +183,25 @@ ask_voice() {
   kv_set "$ENCY_CONFIG" VOICE_STT "$stt"
 }
 
-# ask_options: system packages (sudo) and building the search indexes now
+# ask_options: building the search indexes now
 ask_options() {
-  local o pk
-  pk=$({ pkg_list "$(os_family)"
-         if [ "$(cfg VOICE)" = yes ]; then pkg_list "$(os_family)" voice-packages.tsv; fi
-         if [ "$(cfg BACKEND)" = vulkan ]; then gpu_packages "$(os_family)" "$(cfg GPU_VENDOR)"; fi; } | tr '\n' ' ' | cut -c1-120)
+  local o
   o=$(ui_checklist "Options" \
-    packages "Install system packages with sudo ($(os_family)): ${pk:-none}…" on \
     index "Build the search indexes now (Wikipedia can take hours; can run later)" off) || return 1
-  kv_set "$ENCY_CONFIG" PACKAGES "$(case " $o " in *" packages "*) echo yes ;; *) echo no ;; esac)"
   kv_set "$ENCY_CONFIG" LOOKUP_BUILD "$(case " $o " in *" index "*) echo yes ;; *) echo no ;; esac)"
 }
 
 # answers_summary: what will be installed, for the last screen
 answers_summary() {
-  local slot id a="" v
+  local slot id a="" v pk
   for slot in core fast abl uabl; do id=$(slot_model "$slot"); [ -n "$id" ] && a="$a
   $(slot_name "$slot"): $(cat_field "$id" 3)"; done
   v=no; [ "$(cfg VOICE)" = yes ] && v="dictation $(voice_feature dictation), spoken replies $(voice_feature speak), voices: $(cfg VOICE_PRESETS) (default $(voice_default_preset))"
-  printf 'Model runs on: %s (%s, %s for the model)\nAssistants:%s\nData folder: %s\nKiwix folder: %s\nDownloads: %s\nBooks: %s\nVoice: %s\nSystem packages: %s, search indexes now: %s' \
+  # shellcheck disable=SC2046
+  pk=$(pkg_missing "$(os_family)" $(system_packages) | paste -sd' ' -)
+  printf 'Model runs on: %s (%s, %s for the model)\nAssistants:%s\nData folder: %s\nKiwix folder: %s\nDownloads: %s\nBooks: %s\nVoice: %s\nSystem packages to install with sudo: %s\nSearch indexes now: %s' \
     "$(cfg GPU_NAME)" "$(backend_label "$(cfg BACKEND)")" "$(human "$(cfg VRAM_MIB)")" "$a" "$(cfg DATA_DIR)" "$(cfg KIWIX_DIR)" \
-    "$(cfg KIWIX)" "$(cfg BOOKS_DIR)" "$v" "$(cfg PACKAGES)" "$(cfg LOOKUP_BUILD)"
+    "$(cfg KIWIX)" "$(cfg BOOKS_DIR)" "$v" "${pk:-none}" "$(cfg LOOKUP_BUILD)"
 }
 
 # voice_default_model: tiny on small machines (under 4 cores or 4 GB RAM), else base
@@ -309,7 +306,7 @@ guess_books_dir() {
       if [ -d "$g/Pdfs" ] || [ -d "$g/Epubs" ]; then printf '%s\n' "$g"; return 0; fi
     done
   fi
-  g="$HOME/Documents/shared/Notes/Books"
+  g="$HOME/Documents/notes/Books"
   [ -d "$g" ] && printf '%s\n' "$g"
   return 0
 }

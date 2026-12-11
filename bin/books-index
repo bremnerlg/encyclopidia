@@ -2,7 +2,7 @@
 # Build/refresh plain-text copies of the books for grep-based lookup by Pi.
 # PDFs keep page breaks as form feeds (\f) so book-search can report page numbers.
 set -uo pipefail
-SRC="$HOME/Documents/shared/Notes/Books"
+SRC="$HOME/Documents/notes/Books"
 OUT="$HOME/.local/share/llm-models/books-text"
 mkdir -p "$OUT"
 trap 'find "$OUT" -maxdepth 1 -name "*.tmp" -delete' EXIT

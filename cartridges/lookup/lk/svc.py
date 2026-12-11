@@ -49,6 +49,7 @@ def _llama(name, model, port, extra, gpu):
     env = dict(os.environ, LD_LIBRARY_PATH=conf.LLAMA)
     if not gpu: env["CUDA_VISIBLE_DEVICES"] = ""
     argv = [f"{conf.LLAMA}/llama-server", "-m", f"{conf.MODELS}/{model}", "-ngl", "99" if gpu else "0", "--host", "127.0.0.1", "--port", str(port)]
+    if gpu and conf.LLAMA_DEVICE: argv += ["--device", conf.LLAMA_DEVICE]
     return _spawn(argv + extra + ([] if gpu else ["-t", "4"]), f"{name}.log", env, name)
 
 

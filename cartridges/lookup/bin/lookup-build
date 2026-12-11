@@ -12,7 +12,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
-BOOKS="${LOOKUP_BOOKS:-$HOME/Documents/shared/Notes/Books}"
+BOOKS="${LOOKUP_BOOKS:-$HOME/Documents/notes/Books}"
 ZIMS="$BOOKS/kiwix"; INDEX="$BOOKS/index"
 BUILD="${LOOKUP_BUILD:-$HOME/.local/state/lookup/build}"
 MODELS="${LOOKUP_MODELS:-$HOME/.local/share/llm-models/lookup}"

@@ -1,6 +1,6 @@
 # voice: installer pieces (wizard, step, env) and bin/ency-voice driven through PATH stubs (no audio hardware needed)
 setup_voice_cfg() { ENCY_CONFIG="$TMP/answers.env"; export ENCY_HOME="$HOME" ENCY_STATE="$TMP/state" ENCY_ENV="$TMP/env"
-  for kv in "DATA_DIR=$TMP/data" VRAM_MIB=4096 BACKEND=cpu SLOT_core=qwen35-4b SLOT_fast=skip SLOT_abl=skip SLOT_uabl=skip KIWIX= PACKAGES=no \
+  for kv in "DATA_DIR=$TMP/data" VRAM_MIB=4096 BACKEND=cpu SLOT_core=qwen35-4b SLOT_fast=skip SLOT_abl=skip SLOT_uabl=skip KIWIX= \
     LOOKUP_BUILD=no VOICE=yes VOICE_MODEL=base VOICE_STT=auto; do kv_set "$ENCY_CONFIG" "${kv%%=*}" "${kv#*=}"; done; }
 # ev ARGS...: run the engine with only $TMP/bin stubs and basic system tools on PATH (so real espeak-ng,
 # whisper-cli or superwhisper on this machine stay invisible), a private state folder and no earcons
@@ -58,7 +58,7 @@ t_ask_voice_answers() { ENCY_CONFIG="$TMP/a.env"; : >"$ENCY_CONFIG"; ENCY_YES=1;
 
 t_wizard_and_packages_include_voice() { ENCY_YES=1; ENCY_CONFIG="$TMP/a.env"; laptop
   wizard 2>/dev/null; eq "$(kv_get "$ENCY_CONFIG" VOICE)" no
-  setup_voice_cfg; kv_set "$ENCY_CONFIG" PACKAGES yes; fake_root arch; stub sudo 'echo "$@" >>"$TMP/sudo"'
+  setup_voice_cfg; fake_root arch; stub sudo 'echo "$@" >>"$TMP/sudo"'; stub pacman 'shift; printf "%s\n" "$@"; exit 127'
   step_packages 2>/dev/null; has "$(cat "$TMP/sudo")" "pacman -S --needed --noconfirm base-devel"; has "$(cat "$TMP/sudo")" "espeak-ng sox"
   eq "$(pkg_list debian voice-packages.tsv)" "espeak-ng sox libsox-fmt-all"
   kv_set "$ENCY_CONFIG" VOICE no; : >"$TMP/sudo"; step_packages 2>/dev/null; case "$(cat "$TMP/sudo")" in *espeak*) echo "voice packages without VOICE"; return 1 ;; esac; }
@@ -89,13 +89,13 @@ t_step_voice_on_off_and_superwhisper() { setup_voice_cfg; kv_set "$ENCY_CONFIG" 
   has "$out" "-DGGML_CUDA=OFF"; has "$out" "--target whisper-cli"; has "$out" "ggml-base.en-q8_0.bin"; has "$out" "ggml-silero-v6.2.0.bin"; has "$out" voices.tsv
   has "$out" "extensions/voice"
   # voice on, with superwhisper: extension, engine and presets installed, whisper.cpp not built, env written
-  ENCY_DRY_RUN=0; kv_set "$ENCY_CONFIG" VOICE_STT superwhisper; hide espeak-ng; out=$(step_voice 2>&1); has "$out" "Superwhisper (whisper.cpp not built)"
-  has "$out" "espeak-ng and sox are needed"; [ -f "$HOME/.local/share/ency-voice/voices.tsv" ]; [ -f "$HOME/.local/share/ency-voice/vocab/chemistry.txt" ]
+  # espeak-ng missing (voice turned on after the first install): the voice packages are installed
+  ENCY_DRY_RUN=0; kv_set "$ENCY_CONFIG" VOICE_STT superwhisper; hide espeak-ng; fake_root debian; stub sudo 'echo "$@" >>"$TMP/sudo"'
+  stub dpkg-query 'exit 1'; out=$(step_voice 2>&1); has "$out" "Superwhisper (whisper.cpp not built)"
+  has "$out" "installing espeak-ng sox libsox-fmt-all for the voice"; has "$(cat "$TMP/sudo")" "apt-get install -y espeak-ng sox libsox-fmt-all"
+  [ -f "$HOME/.local/share/ency-voice/voices.tsv" ]; [ -f "$HOME/.local/share/ency-voice/vocab/chemistry.txt" ]
   [ -f "$HOME/.pi/agent/extensions/voice/index.ts" ]; [ -f "$HOME/.pi/agent/extensions/voice/speech-text.ts" ]; [ -x "$HOME/.local/bin/ency-voice" ]
   has "$(cat "$ENCY_ENV")" 'VOICE_STT="superwhisper"'
-  # missing packages are installed when PACKAGES=yes (voice turned on after the first install)
-  kv_set "$ENCY_CONFIG" PACKAGES yes; fake_root debian; stub sudo 'echo "$@" >>"$TMP/sudo"'; step_voice 2>/dev/null
-  has "$(cat "$TMP/sudo")" "apt-get install -y espeak-ng sox libsox-fmt-all"
   # voice off again: everything Pi-facing goes, env loses the VOICE_* lines
   kv_set "$ENCY_CONFIG" VOICE no; has "$(step_voice 2>&1)" "no voice extension in Pi"; [ ! -e "$HOME/.pi/agent/extensions/voice" ]
   case "$(cat "$ENCY_ENV")" in *VOICE*) echo "env still has voice settings"; return 1 ;; esac; }

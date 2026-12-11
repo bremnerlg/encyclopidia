@@ -92,11 +92,11 @@ t_stamps_redo_steps_when_hardware_or_models_change() { setup_cfg; for s in packa
   kv_set "$ENCY_CONFIG" BACKEND vulkan; fails step_done llama; fails step_done packages
   kv_set "$ENCY_CONFIG" SLOT_fast qwen35-4b-mtp; fails step_done models; mark_done models; kv_set "$ENCY_CONFIG" VRAM_MIB 8192; fails step_done models; }
 
-t_gpu_packages_for_vulkan() { eq "$(gpu_packages arch intel)" "vulkan-icd-loader vulkan-intel"; eq "$(gpu_packages debian nvidia)" libvulkan1
+t_gpu_packages_and_system_packages_for_vulkan() { eq "$(gpu_packages arch intel)" "vulkan-icd-loader vulkan-intel"; eq "$(gpu_packages debian nvidia)" libvulkan1
   eq "$(gpu_packages fedora amd)" "vulkan-loader mesa-vulkan-drivers"; eq "$(gpu_packages arch none)" ""; eq "$(gpu_packages arch)" ""
   for f in debian fedora arch suse alpine; do for v in nvidia intel amd; do [ -n "$(gpu_packages $f $v)" ] || { echo "no $f $v"; return 1; }; done; done
-  setup_cfg; fake_root debian; stub sudo 'echo "$@" >>"$TMP/sudo"'; kv_set "$ENCY_CONFIG" PACKAGES yes; kv_set "$ENCY_CONFIG" BACKEND vulkan
-  kv_set "$ENCY_CONFIG" GPU_VENDOR amd; step_packages 2>/dev/null; has "$(cat "$TMP/sudo")" "libzim-dev"; has "$(cat "$TMP/sudo")" mesa-vulkan-drivers
+  setup_cfg; fake_root debian; stub sudo 'echo "$@" >>"$TMP/sudo"'; stub dpkg-query 'exit 1'; kv_set "$ENCY_CONFIG" BACKEND vulkan
+  kv_set "$ENCY_CONFIG" GPU_VENDOR amd; has "$(system_packages | paste -sd' ' -)" "libzim-dev"; step_packages 2>/dev/null; has "$(cat "$TMP/sudo")" "libzim-dev"; has "$(cat "$TMP/sudo")" mesa-vulkan-drivers
   kv_set "$ENCY_CONFIG" BACKEND cuda13; : >"$TMP/sudo"; step_packages 2>/dev/null; case "$(cat "$TMP/sudo")" in *vulkan*) echo "Vulkan packages for CUDA"; return 1 ;; esac; }
 
 # pi_json FILE EXPR: a value from a JSON file (python3 expression over d)
@@ -136,10 +136,12 @@ t_ask_models_assistant_checklist() { laptop; ENCY_CONFIG="$TMP/a.env"; : >"$ENCY
   printf 'y\nn\nn\nn\ny\nqwen35-9b\n' | ask_models >/dev/null 2>&1; eq "$(cfg SLOT_core)" qwen35-9b; eq "$(cfg SLOT_fast)" skip; }
 
 t_ask_library_and_options() { laptop; ENCY_CONFIG="$TMP/a.env"; : >"$ENCY_CONFIG"; ENCY_YES=1; ENCY_DATA_DEFAULT="$TMP/data"; ask_library
-  eq "$(cfg DATA_DIR)" "$TMP/data"; eq "$(cfg KIWIX)" "wpn ee"; eq "$(cfg KIWIX_DIR)" ""; ask_options; eq "$(cfg PACKAGES)" yes; eq "$(cfg LOOKUP_BUILD)" no
-  ENCY_YES=0; ENCY_PLAIN=1; menu=$(printf 'n\ny\n' | ask_options 2>&1 >/dev/null); eq "$(cfg PACKAGES)" no; eq "$(cfg LOOKUP_BUILD)" yes; has "$menu" "debian"; }
+  eq "$(cfg DATA_DIR)" "$TMP/data"; eq "$(cfg KIWIX)" "wpn ee"; eq "$(cfg KIWIX_DIR)" ""; ask_options; eq "$(cfg LOOKUP_BUILD)" no
+  ENCY_YES=0; ENCY_PLAIN=1; printf 'y\n' | ask_options >/dev/null 2>&1; eq "$(cfg LOOKUP_BUILD)" yes; }
 
-t_answers_summary_and_wizard_screens() { laptop; ENCY_YES=1; ENCY_CONFIG="$TMP/a.env"; wizard 2>/dev/null; out=$(answers_summary)
-  has "$out" "Model runs on: NVIDIA Test GPU (CUDA 13, 4.0 GB for the model)"; has "$out" "Normal: Qwen3.5-4B UD-Q4_K_XL"; has "$out" "Voice: no"
+t_answers_summary_and_wizard_screens() { laptop; ENCY_YES=1; ENCY_CONFIG="$TMP/a.env"; wizard 2>/dev/null
+  stub pacman 'shift; printf "%s\n" "$@" | grep -x cmake; exit 127'; stub dpkg-query 'exit 1'; out=$(answers_summary)
+  has "$out" "Model runs on: NVIDIA Test GPU (CUDA 13, 4.0 GB for the model)"; has "$out" "Normal: Qwen3.5-4B UD-Q4_K_XL"; has "$out" "Voice: no"; has "$out" "Search indexes now: no"
+  case "$(os_family)" in debian) has "$out" "to install with sudo: build-essential cmake" ;; arch) has "$out" "to install with sudo: cmake" ;; esac
   case "$out" in *Abliterated*) echo "unticked assistant in the summary"; return 1 ;; esac
   kv_set "$ENCY_CONFIG" VOICE yes; kv_set "$ENCY_CONFIG" VOICE_PRESETS "robot hal"; has "$(answers_summary)" "voices: robot hal (default robot)"; }

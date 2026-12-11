@@ -39,11 +39,12 @@ cfg_auto() {
 # voice step a checksum of the repo's voice files), so changing an answer or updating the repo redoes the step.
 step_stamp() {
   case "$1" in
-    packages) echo "done:$(cfg PACKAGES):$(cfg VOICE):$(cfg GPU_VENDOR):$(cfg BACKEND)" ;;
+    packages) echo "done:$(cfg VOICE):$(cfg GPU_VENDOR):$(cfg BACKEND)" ;;
     llama) echo "done:$(cfg BACKEND):$(cfg GPU)" ;;
     models) echo "done:$(cfg VRAM_MIB):$(cfg SLOT_core):$(cfg SLOT_fast):$(cfg SLOT_abl):$(cfg SLOT_uabl)" ;;
     voice) echo "done:$(cfg VOICE):$(cfg VOICE_DICTATION):$(cfg VOICE_SPEAK):$(cfg VOICE_PRESETS):$(cfg VOICE_PRESET):$(cfg VOICE_DOMAINS):$(cfg VOICE_MODEL):$(cfg VOICE_STT):$(cat \
       "$ENCY_REPO"/pi-agent/extensions/voice/* "$ENCY_REPO/bin/ency-voice" "$ENCY_REPO"/manifests/voice*.tsv "$ENCY_REPO"/manifests/voice-vocab/* 2>/dev/null | cksum | cut -d' ' -f1)" ;;
+    lookup) echo "done:$(cfg LOOKUP_BUILD):$(lookup_tools_ok && echo built || echo missing):$(tree_sum "$ENCY_REPO/cartridges/lookup/src")" ;;
     files) echo "done:$(cfg VOICE):$(cfg SLOT_core):$(cfg SLOT_fast):$(cfg SLOT_abl):$(cfg SLOT_uabl):$(tree_sum "$ENCY_REPO/cartridges" "$ENCY_REPO/pi-agent" "$ENCY_REPO/bin")" ;;
     *) echo done ;;
   esac
@@ -53,14 +54,18 @@ tree_sum() { find "$@" -type f 2>/dev/null | LC_ALL=C sort | while IFS= read -r 
 step_done()  { [ "$(kv_get "$ENCY_STATE" "step_$1")" = "$(step_stamp "$1")" ]; }
 mark_done()  { [ "$ENCY_DRY_RUN" = 1 ] || kv_set "$ENCY_STATE" "step_$1" "$(step_stamp "$1")"; }
 
+# system_packages: every distro package the chosen answers need (base, voice, and the Vulkan driver for the GPU)
+system_packages() {
+  local fam; fam=$(os_family)
+  pkg_list "$fam"
+  if [ "$(cfg VOICE)" = yes ]; then pkg_list "$fam" voice-packages.tsv; fi
+  if [ "$(cfg BACKEND)" = vulkan ]; then gpu_packages "$fam" "$(cfg GPU_VENDOR)"; fi
+}
+
 step_packages() {
-  [ "$(cfg PACKAGES)" = yes ] || { log "skipping system packages (PACKAGES != yes)"; return 0; }
-  local fam cmd; fam=$(os_family); cmd=$(pkg_cmd "$fam") || die "unknown distro: install the packages in manifests/packages.tsv by hand"
-  pkg_prepare "$fam" sudo || return 1
-  local voice="" gpu=""; [ "$(cfg VOICE)" = yes ] && voice=$(pkg_list "$fam" voice-packages.tsv)
-  [ "$(cfg BACKEND)" = vulkan ] && gpu=$(gpu_packages "$fam" "$(cfg GPU_VENDOR)")
-  # shellcheck disable=SC2086
-  run sudo $cmd $(pkg_list "$fam") $voice $gpu
+  pkg_cmd "$(os_family)" >/dev/null || { warn "unknown distro: install the packages listed in manifests/packages.tsv yourself"; return 0; }
+  # shellcheck disable=SC2046
+  pkg_ensure "EncycloPIdia" $(system_packages)
 }
 
 # gpu_packages FAMILY VENDOR: the Vulkan loader and driver for that GPU (manifests/gpu-packages.tsv); the NVIDIA
@@ -321,15 +326,48 @@ step_kiwix() {
     prefix=$(awk -F'\t' -v k="$key" '$1 == k { print $3 }' "$ENCY_REPO/manifests/kiwix.tsv")
     [ -n "$dir" ] || { warn "unknown Kiwix key $key"; continue; }
     f=$(kiwix_latest "$dir" "$prefix"); [ -n "$f" ] || die "no $prefix dump found at $dir"
-    fetch "$dir$f" "$(cfg DATA_DIR)/kiwix/$f"
+    fetch "$dir$f" "$(cfg DATA_DIR)/kiwix/$f" "$(kiwix_sha "$dir$f")"
   done
+  find "$(cfg DATA_DIR)/kiwix/" -maxdepth 1 -name '*.zim' 2>/dev/null | grep -q . \
+    || warn "no Kiwix archives chosen or found: the lookup can only search your books (re-run the wizard to add Wikipedia)"
+}
+
+# lookup_tools_ok: the compiled lookup tools are all in place
+lookup_tools_ok() {
+  local b
+  for b in lkbuild lkdump lookupd lkbooks; do [ -x "$ENCY_HOME/.local/share/cartridges/lookup/bin/$b" ] || return 1; done
+}
+# lookup_libs_ok: the libzim and Xapian headers the lookup tools compile against are installed
+lookup_libs_ok() { printf '#include <zim/archive.h>\n#include <xapian.h>\n' | "${CXX:-g++}" -std=c++17 -fsyntax-only -x c++ - >/dev/null 2>&1; }
+# lookup_lib_packages FAMILY: the distro packages with those headers (from manifests/packages.tsv)
+lookup_lib_packages() { pkg_list "$1" | tr ' ' '\n' | grep -E 'zim|xapian' | paste -sd' ' -; }
+
+# lookup_report: what the lookup can search, with a warning for each missing piece (after every install run)
+lookup_report() {
+  local z k pre label f
+  z="$(cfg DATA_DIR)/kiwix"
+  lookup_tools_ok || warn "lookup: the search tools are not built (bin/lookupd is missing): re-run the installer"
+  while IFS=$'\t' read -r k _ pre _ label; do
+    [ "$k" != bk ] || continue
+    f=$(find "$z/" -maxdepth 1 -name "$pre*.zim" 2>/dev/null | sort | tail -n1 || true)
+    [ -z "$f" ] || log "lookup: $label from $(basename "$f")"
+  done < <(grep -v '^#' "$ENCY_REPO/cartridges/lookup/sources.tsv")
+  find "$z/" -maxdepth 1 -name 'wikipedia_en_all*.zim' 2>/dev/null | grep -q . \
+    || warn "lookup: no Wikipedia archive in $z: re-run the wizard and tick a Wikipedia download, or put a wikipedia_en_all_*.zim there"
 }
 
 step_lookup() {
-  local c="$ENCY_HOME/.local/share/cartridges/lookup" b
+  local c="$ENCY_HOME/.local/share/cartridges/lookup" b libs
+  if ! lookup_libs_ok; then
+    libs=$(lookup_lib_packages "$(os_family)")
+    # shellcheck disable=SC2086
+    pkg_ensure "the lookup tools" $libs || return 1
+    [ "$ENCY_DRY_RUN" = 1 ] || lookup_libs_ok \
+      || die "the lookup tools cannot compile against libzim and Xapian: install their development packages${libs:+ ($libs)} and a C++17 compiler, then re-run the installer"
+  fi
   # install_all calls steps as `step_X || die`, which disables set -e inside the function;
   # check the build result explicitly or a missing libzim/xapian goes unnoticed.
-  run make -C "$c/src" || die "lookup tools failed to build; install libzim and xapian-core (Arch: sudo pacman -S --needed libzim xapian-core) and re-run"
+  run make -C "$c/src" || die "lookup tools failed to build (see the compiler output above)"
   if [ "$ENCY_DRY_RUN" != 1 ]; then
     for b in lkbuild lkdump lookupd lkbooks; do
       [ -x "$c/bin/$b" ] || die "lookup build incomplete: $c/bin/$b is missing (run make -C $c/src)"
@@ -343,7 +381,7 @@ step_lookup() {
 # the CPU (the GPU belongs to the model server) with its speech and VAD models, and the presets.
 # Voice off = the extension and ency-voice removed, so Pi has no voice keys; downloaded models stay for a later yes.
 step_voice() {
-  local share="$ENCY_HOME/.local/share/ency-voice" ext="$ENCY_HOME/.pi/agent/extensions/voice" dir src id file fam cmd
+  local share="$ENCY_HOME/.local/share/ency-voice" ext="$ENCY_HOME/.pi/agent/extensions/voice" dir src id file
   write_env                                    # VOICE_* settings follow the answers
   if [ "$(cfg VOICE)" != yes ]; then log "skipping voice (VOICE != yes)"; remove_voice_files; return; fi
   run mkdir -p "$share" "$ext" "$ENCY_HOME/.local/bin" || return 1
@@ -353,14 +391,8 @@ step_voice() {
   run rm -rf "$share/vocab" "$share/vocab.txt" || return 1
   run cp -a "$ENCY_REPO/manifests/voice-vocab" "$share/vocab" || return 1
   if ! have espeak-ng || ! have sox; then        # voice turned on after the first install
-    fam=$(os_family)
-    if [ "$(cfg PACKAGES)" = yes ] && cmd=$(pkg_cmd "$fam"); then
-      pkg_prepare "$fam" sudo || return 1
-      # shellcheck disable=SC2086
-      run sudo $cmd $(pkg_list "$fam" voice-packages.tsv) || return 1
-    else
-      [ "$ENCY_DRY_RUN" = 1 ] || warn "espeak-ng and sox are needed for the voice: install $(pkg_list "$fam" voice-packages.tsv | tr '\n' ' ')(or set PACKAGES=yes)"
-    fi
+    # shellcheck disable=SC2046
+    pkg_ensure "the voice" $(pkg_list "$(os_family)" voice-packages.tsv) || return 1
   fi
   if [ "$(voice_feature dictation)" != yes ]; then log "dictation not chosen (whisper.cpp not built)"; return 0; fi
   if [ "$(cfg VOICE_STT)" = superwhisper ]; then log "speech recognition: Superwhisper (whisper.cpp not built)"; return 0; fi
@@ -407,5 +439,6 @@ install_all() {
     if step_done "$_ency_step"; then log "== $_ency_step: already done"; continue; fi
     log "== $_ency_step"; "step_$_ency_step" || die "step $_ency_step failed (re-run install.sh to resume)"; mark_done "$_ency_step"
   done
+  lookup_report
   log "EncycloPIdia is installed. Start it with: pi-local"
 }

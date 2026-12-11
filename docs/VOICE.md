@@ -157,8 +157,8 @@ measures dictation with your voice and microphone.
 
 The voice step records the voice answers and a checksum of the repo's voice files. It therefore runs again by
 itself when you change an answer or update the repo; nothing in the state file needs deleting.
-- **Voice on:** installs the extension and `ency-voice` and builds whisper.cpp if it is missing. With
-  `PACKAGES=yes`, it also installs espeak-ng and sox when they are missing.
+- **Voice on:** installs the extension and `ency-voice`, installs espeak-ng and sox when they are missing (with
+  sudo), and builds whisper.cpp if it is missing.
 - **Voice off:** removes the extension and `ency-voice`, and takes the `VOICE_*` lines out of `env`. The whisper
   build and models stay, ready for a later yes.
 
