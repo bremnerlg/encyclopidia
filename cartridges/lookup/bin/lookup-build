@@ -12,14 +12,18 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
-BOOKS="${LOOKUP_BOOKS:-$HOME/Documents/notes/Books}"
+# the installer's settings (folders, llama.cpp build and GPU), where the caller has not set them
+_books=${LOOKUP_BOOKS:-}; _llama=${LLAMA_DIR:-}; _device=${LLAMA_DEVICE:-}
+if [ -f "$HOME/.config/encyclopidia/env" ]; then . "$HOME/.config/encyclopidia/env"; fi
+BOOKS="${_books:-${LOOKUP_BOOKS:-$HOME/Documents/notes/Books}}"
 ZIMS="$BOOKS/kiwix"; INDEX="$BOOKS/index"
 BUILD="${LOOKUP_BUILD:-$HOME/.local/state/lookup/build}"
 MODELS="${LOOKUP_MODELS:-$HOME/.local/share/llm-models/lookup}"
 PY="$HOME/.local/share/cartridges/venv/bin/python"
 EMB="bekko-embedding-v1-a25m-Q8_0.gguf"
 PORT=9951
-export LD_LIBRARY_PATH="$HOME/.local/opt/llama.cpp-b12580/cuda/llama-b12580"
+export LD_LIBRARY_PATH="${_llama:-${LLAMA_DIR:-$HOME/.local/opt/llama.cpp-b12580/cuda/llama-b12580}}"
+DEVICE="${_device:-${LLAMA_DEVICE:-}}"
 
 field() { awk -F'\t' -v k="$1" -v c="$2" '$1==k{print $c}' "$ROOT/sources.tsv"; }
 zim_of() { local p; p="$(field "$1" 3)"; [[ "$(field "$1" 2)" == bk ]] && return 0; ls "$ZIMS/$p"*.zim 2>/dev/null | sort | tail -1 || true; }
@@ -44,7 +48,7 @@ start_server() {
   [[ -n "$SERVER" ]] && return
   # exec through "llama-embed" so that qwen-server (which matches its own directory) never mistakes this for its model
   bash -c 'exec -a llama-embed "$0" "$@"' "$LD_LIBRARY_PATH/llama-server" -m "$MODELS/$EMB" --embedding --pooling mean --embd-normalize 2 \
-    -ngl 99 -c 16384 -b 2048 -ub 2048 -np 64 --host 127.0.0.1 --port "$PORT" >"$BUILD/embed-server.log" 2>&1 &
+    -ngl 99 ${DEVICE:+--device "$DEVICE"} -c 16384 -b 2048 -ub 2048 -np 64 --host 127.0.0.1 --port "$PORT" >"$BUILD/embed-server.log" 2>&1 &
   SERVER=$!
   trap 'kill $SERVER 2>/dev/null || true' EXIT
   for _ in $(seq 60); do

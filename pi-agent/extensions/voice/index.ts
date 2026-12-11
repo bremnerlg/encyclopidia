@@ -84,7 +84,8 @@ export default function (pi: ExtensionAPI) {
   let speaking: ChildProcess | null = null;
   let gen = 0;                       // bumped by stopSpeech so in-flight sentences are dropped
   let drained: (() => void)[] = [];
-  let chunker = new SentenceChunker({ brief: settings.brief });
+  const freshChunker = () => new SentenceChunker({ brief: settings.brief });
+  let chunker = freshChunker();
   let presetNames: string[] | null = null;
   let warnedSilent = false;          // say "the voice is missing" once per session, not once per sentence
 
@@ -118,16 +119,18 @@ export default function (pi: ExtensionAPI) {
     }
     if (my !== gen) return;          // stopped: a newer worker (if any) owns the queue now
     pumping = false; setStatus();
-    const d = drained; drained = []; d.forEach((f) => f());
+    releaseDrained();
   }
 
+  function releaseDrained(): void { const d = drained; drained = []; d.forEach((f) => f()); }
   const untilQuiet = () => (pumping ? new Promise<void>((r) => drained.push(r)) : Promise.resolve());
 
   function stopSpeech(): void {
-    gen++; pumping = false; queue.length = 0; chunker = new SentenceChunker({ brief: settings.brief });
-    spawnSync(BIN, ["stop"], { stdio: "ignore", timeout: 3000 });   // first: it stops the whole player tree
+    const active = pumping || speaking !== null || rec !== null;
+    gen++; pumping = false; queue.length = 0; chunker = freshChunker();
+    if (active) spawnSync(BIN, ["stop"], { stdio: "ignore", timeout: 3000 });   // first: it stops the whole player tree
     if (speaking) { try { speaking.kill(); } catch { /* gone */ } speaking = null; }
-    const d = drained; drained = []; d.forEach((f) => f());
+    releaseDrained();
     setStatus();
   }
 
@@ -255,7 +258,7 @@ export default function (pi: ExtensionAPI) {
   pi.on("message_start", async (event) => {
     if (event.message.role !== "assistant") return;
     hushMessage = false;
-    chunker = new SentenceChunker({ brief: settings.brief });
+    chunker = freshChunker();
   });
 
   pi.on("message_update", async (event) => {
@@ -306,11 +309,9 @@ export default function (pi: ExtensionAPI) {
     description: "Stop speaking, cancel dictation, end conversation mode",
     handler: async (ctx) => {
       remember(ctx);
-      const wasConverse = converse;
-      converse = false; setConverseWidget(undefined);
+      endConverse("conversation mode off");                         // first, so the listen loop does not resume
       stopSpeech();
       hushRun = !idle();                                            // the model may still be writing
-      if (wasConverse) notify("conversation mode off", "info");
     },
   });
 

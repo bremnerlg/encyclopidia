@@ -22,7 +22,7 @@ cfg() {
 # cfg_auto KEY: the value the wizard would suggest on this machine
 cfg_auto() {
   local best addr ven kind vram cc _
-  best=$(gpu_list | sed -n 1p)
+  best=${ENCY_BEST_GPU-$(gpu_list | sed -n 1p)}
   IFS=$'\t' read -r addr ven kind vram cc _ <<<"${best:-cpu	-	cpu	0	-	}"
   case "$1" in
     GPU) echo "$addr" ;;
@@ -35,22 +35,33 @@ cfg_auto() {
   esac
 }
 
+# hw_snapshot: probe the graphics devices once, so the many "auto" answers read during a run do not each run
+# nvidia-smi and lspci again
+hw_snapshot() {
+  [ -n "${ENCY_BEST_GPU+x}" ] || ENCY_BEST_GPU=$(gpu_list | sed -n 1p)
+  [ -n "${ENCY_CUDA_MAJOR+x}" ] || ENCY_CUDA_MAJOR=$(nvidia_cuda_major)
+}
+
 # step_stamp STEP: what a finished step records. Steps that depend on answers also record those answers (and the
-# voice step a checksum of the repo's voice files), so changing an answer or updating the repo redoes the step.
+# packages, files, lookup and voice steps a checksum of the repo files they install), so changing an answer or updating the repo redoes the step.
 step_stamp() {
   case "$1" in
-    packages) echo "done:$(cfg VOICE):$(cfg GPU_VENDOR):$(cfg BACKEND)" ;;
+    packages) echo "done:$(cfg VOICE):$(cfg GPU_VENDOR):$(cfg BACKEND):$(tree_sum "$ENCY_REPO"/manifests/*packages.tsv)" ;;
     llama) echo "done:$(cfg BACKEND):$(cfg GPU)" ;;
     models) echo "done:$(cfg VRAM_MIB):$(cfg SLOT_core):$(cfg SLOT_fast):$(cfg SLOT_abl):$(cfg SLOT_uabl)" ;;
-    voice) echo "done:$(cfg VOICE):$(cfg VOICE_DICTATION):$(cfg VOICE_SPEAK):$(cfg VOICE_PRESETS):$(cfg VOICE_PRESET):$(cfg VOICE_DOMAINS):$(cfg VOICE_MODEL):$(cfg VOICE_STT):$(cat \
-      "$ENCY_REPO"/pi-agent/extensions/voice/* "$ENCY_REPO/bin/ency-voice" "$ENCY_REPO"/manifests/voice*.tsv "$ENCY_REPO"/manifests/voice-vocab/* 2>/dev/null | cksum | cut -d' ' -f1)" ;;
+    voice) echo "done:$(cfg VOICE):$(cfg VOICE_DICTATION):$(cfg VOICE_SPEAK):$(cfg VOICE_PRESETS):$(cfg VOICE_PRESET):$(cfg VOICE_DOMAINS):$(cfg VOICE_MODEL):$(cfg VOICE_STT):$(tree_sum \
+      "$ENCY_REPO"/manifests/voice*.tsv "$ENCY_REPO/manifests/voice-vocab")" ;;
     lookup) echo "done:$(cfg LOOKUP_BUILD):$(lookup_tools_ok && echo built || echo missing):$(tree_sum "$ENCY_REPO/cartridges/lookup/src")" ;;
     files) echo "done:$(cfg VOICE):$(cfg SLOT_core):$(cfg SLOT_fast):$(cfg SLOT_abl):$(cfg SLOT_uabl):$(tree_sum "$ENCY_REPO/cartridges" "$ENCY_REPO/pi-agent" "$ENCY_REPO/bin")" ;;
     *) echo done ;;
   esac
 }
 # tree_sum DIR...: one checksum of every file under the folders (names and contents), so a changed file reruns its step
-tree_sum() { find "$@" -type f 2>/dev/null | LC_ALL=C sort | while IFS= read -r f; do printf '%s\n' "$f"; cat "$f"; done | cksum | cut -d' ' -f1; }
+# (git-ignored build output and virtualenvs are left out)
+tree_sum() {
+  find "$@" \( -name venv -o -name __pycache__ -o -name build \) -prune -o -type f -print0 2>/dev/null | LC_ALL=C sort -z \
+    | xargs -0r cksum | cksum | cut -d' ' -f1
+}
 step_done()  { [ "$(kv_get "$ENCY_STATE" "step_$1")" = "$(step_stamp "$1")" ]; }
 mark_done()  { [ "$ENCY_DRY_RUN" = 1 ] || kv_set "$ENCY_STATE" "step_$1" "$(step_stamp "$1")"; }
 
@@ -138,7 +149,7 @@ gpu_backend() {
   case "$kind" in
     nvidia)
       if [ "$cc" != - ]; then
-        cu=$(nvidia_cuda_major); cu=${cu:-0}
+        cu=${ENCY_CUDA_MAJOR-$(nvidia_cuda_major)}; cu=${cu:-0}
         if [ "$cu" -ge 13 ] && ver_ge "$cc" 7.5 && llama_asset cuda13 "$a" >/dev/null; then echo cuda13; return; fi
         if [ "$cu" -ge 12 ] && ver_ge "$cc" 5.0 && llama_asset cuda12 "$a" >/dev/null; then echo cuda12; return; fi
         if have nvcc; then echo cuda; return; fi
@@ -342,6 +353,10 @@ lookup_libs_ok() { printf '#include <zim/archive.h>\n#include <xapian.h>\n' | "$
 # lookup_lib_packages FAMILY: the distro packages with those headers (from manifests/packages.tsv)
 lookup_lib_packages() { pkg_list "$1" | tr ' ' '\n' | grep -E 'zim|xapian' | paste -sd' ' -; }
 
+# newest_zim DIR PREFIX [DEPTH]: the newest PREFIX*.zim under DIR, DEPTH levels deep (default 1; links count).
+# Kiwix names end in the dump's date, so the last name in sort order is the newest.
+newest_zim() { find -H "$1" -maxdepth "${3:-1}" -xtype f -name "$2*.zim" -printf '%f\t%p\n' 2>/dev/null | LC_ALL=C sort | tail -n1 | cut -f2- || true; }
+
 # lookup_report: what the lookup can search, with a warning for each missing piece (after every install run)
 lookup_report() {
   local z k pre label f
@@ -349,15 +364,15 @@ lookup_report() {
   lookup_tools_ok || warn "lookup: the search tools are not built (bin/lookupd is missing): re-run the installer"
   while IFS=$'\t' read -r k _ pre _ label; do
     [ "$k" != bk ] || continue
-    f=$(find "$z/" -maxdepth 1 -name "$pre*.zim" 2>/dev/null | sort | tail -n1 || true)
+    f=$(newest_zim "$z" "$pre")
     [ -z "$f" ] || log "lookup: $label from $(basename "$f")"
   done < <(grep -v '^#' "$ENCY_REPO/cartridges/lookup/sources.tsv")
-  find "$z/" -maxdepth 1 -name 'wikipedia_en_all*.zim' 2>/dev/null | grep -q . \
+  [ -n "$(newest_zim "$z" wikipedia_en_all)" ] \
     || warn "lookup: no Wikipedia archive in $z: re-run the wizard and tick a Wikipedia download, or put a wikipedia_en_all_*.zim there"
 }
 
 step_lookup() {
-  local c="$ENCY_HOME/.local/share/cartridges/lookup" b libs
+  local c="$ENCY_HOME/.local/share/cartridges/lookup" libs
   if ! lookup_libs_ok; then
     libs=$(lookup_lib_packages "$(os_family)")
     # shellcheck disable=SC2086
@@ -368,32 +383,23 @@ step_lookup() {
   # install_all calls steps as `step_X || die`, which disables set -e inside the function;
   # check the build result explicitly or a missing libzim/xapian goes unnoticed.
   run make -C "$c/src" || die "lookup tools failed to build (see the compiler output above)"
-  if [ "$ENCY_DRY_RUN" != 1 ]; then
-    for b in lkbuild lkdump lookupd lkbooks; do
-      [ -x "$c/bin/$b" ] || die "lookup build incomplete: $c/bin/$b is missing (run make -C $c/src)"
-    done
-  fi
+  [ "$ENCY_DRY_RUN" = 1 ] || lookup_tools_ok || die "lookup build incomplete: a tool is missing from $c/bin (run make -C $c/src)"
   [ "$(cfg LOOKUP_BUILD)" = yes ] || { log "index build deferred: run 'LOOKUP_BOOKS=$(cfg DATA_DIR) $c/bin/lookup-build' later"; return 0; }
   run env LOOKUP_BOOKS="$(cfg DATA_DIR)" "$c/bin/lookup-build"
 }
 
-# step_voice: voice on = the Pi extension and ency-voice in place, espeak-ng and sox present, whisper.cpp built for
+# step_voice: voice on = the presets and vocabulary in place (step_files installs the extension and ency-voice, and
+# step_packages espeak-ng and sox), whisper.cpp built for
 # the CPU (the GPU belongs to the model server) with its speech and VAD models, and the presets.
 # Voice off = the extension and ency-voice removed, so Pi has no voice keys; downloaded models stay for a later yes.
 step_voice() {
-  local share="$ENCY_HOME/.local/share/ency-voice" ext="$ENCY_HOME/.pi/agent/extensions/voice" dir src id file
+  local share="$ENCY_HOME/.local/share/ency-voice" dir src id file
   write_env                                    # VOICE_* settings follow the answers
   if [ "$(cfg VOICE)" != yes ]; then log "skipping voice (VOICE != yes)"; remove_voice_files; return; fi
-  run mkdir -p "$share" "$ext" "$ENCY_HOME/.local/bin" || return 1
-  run cp -a "$ENCY_REPO/pi-agent/extensions/voice/." "$ext/" || return 1
-  run cp --remove-destination "$ENCY_REPO/bin/ency-voice" "$ENCY_HOME/.local/bin/ency-voice" || return 1
+  run mkdir -p "$share" || return 1              # the extension and ency-voice come with step_files
   voice_presets_file "$share/voices.tsv" || return 1
   run rm -rf "$share/vocab" "$share/vocab.txt" || return 1
   run cp -a "$ENCY_REPO/manifests/voice-vocab" "$share/vocab" || return 1
-  if ! have espeak-ng || ! have sox; then        # voice turned on after the first install
-    # shellcheck disable=SC2046
-    pkg_ensure "the voice" $(pkg_list "$(os_family)" voice-packages.tsv) || return 1
-  fi
   if [ "$(voice_feature dictation)" != yes ]; then log "dictation not chosen (whisper.cpp not built)"; return 0; fi
   if [ "$(cfg VOICE_STT)" = superwhisper ]; then log "speech recognition: Superwhisper (whisper.cpp not built)"; return 0; fi
   dir=$(whisper_dir)
@@ -435,6 +441,7 @@ install_all() {
   # bash variables are dynamically scoped: a step that assigns an undeclared s or step would rename the step being
   # recorded, so the loop variable has a name no step uses
   local _ency_step
+  hw_snapshot
   for _ency_step in $STEPS; do
     if step_done "$_ency_step"; then log "== $_ency_step: already done"; continue; fi
     log "== $_ency_step"; "step_$_ency_step" || die "step $_ency_step failed (re-run install.sh to resume)"; mark_done "$_ency_step"

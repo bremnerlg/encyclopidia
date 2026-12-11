@@ -155,11 +155,12 @@ measures dictation with your voice and microphone.
    - To turn it off, set `VOICE=no`.
 2. Run `./install.sh --config ~/.config/encyclopidia/answers.env`.
 
-The voice step records the voice answers and a checksum of the repo's voice files. It therefore runs again by
-itself when you change an answer or update the repo; nothing in the state file needs deleting.
-- **Voice on:** installs the extension and `ency-voice`, installs espeak-ng and sox when they are missing (with
-  sudo), and builds whisper.cpp if it is missing.
-- **Voice off:** removes the extension and `ency-voice`, and takes the `VOICE_*` lines out of `env`. The whisper
+The steps involved record `VOICE`, so they run again by themselves when you change it; nothing in the state file
+needs deleting.
+- **Voice on:** the `packages` step installs espeak-ng and sox when they are missing (with sudo), `files` installs
+  the extension and `ency-voice`, and `voice` installs the presets and vocabulary and builds whisper.cpp if it is
+  missing.
+- **Voice off:** the extension and `ency-voice` are removed, and the `VOICE_*` lines leave `env`. The whisper
   build and models stay, ready for a later yes.
 
 ## When something goes wrong

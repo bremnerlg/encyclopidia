@@ -67,3 +67,11 @@ t_lookup_report_names_sources_and_missing_wikipedia() { setup_cfg; local out z="
   mkdir -p "$z"; touch "$z/wikipedia_en_all_nopic_2026-06.zim" "$z/electronics.stackexchange.com_en_all_2026-10.zim"
   out=$(lookup_report 2>&1); has "$out" "Wikipedia from wikipedia_en_all_nopic_2026-06.zim"; has "$out" "Electronics SE from electronics"
   case "$out" in *"no Wikipedia"*) echo "warned with Wikipedia present"; return 1 ;; esac; }
+
+t_newest_zim_and_ticked() { local z="$TMP/z"; mkdir -p "$z/sub"
+  touch "$z/wikipedia_en_all_nopic_2026-02.zim" "$z/sub/wikipedia_en_all_maxi_2026-08.zim" "$z/other.zim"
+  ln -s "$z/wikipedia_en_all_nopic_2026-02.zim" "$z/wikipedia_en_all_nopic_2026-06.zim"
+  eq "$(newest_zim "$z" wikipedia_en_all)" "$z/wikipedia_en_all_nopic_2026-06.zim"            # a link counts
+  eq "$(newest_zim "$z" wikipedia_en_all 2)" "$z/wikipedia_en_all_nopic_2026-06.zim"
+  eq "$(newest_zim "$z" stackoverflow.com_)" ""; eq "$(newest_zim "$TMP/none" x)" ""
+  ticked "dictation speak" speak; fails ticked "dictation speak" spea; fails ticked "" x; }

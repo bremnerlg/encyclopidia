@@ -117,9 +117,10 @@ The prebuilt builds are pinned by sha256 in `manifests/llama-assets.tsv` for `LL
 The steps run in this order: `packages files llama models node_pi python kiwix lookup voice verify`.
 - `packages`, `llama`, `models` and `voice` record the answers they depend on. Changing the device, build,
   assistants or voice answers redoes them on the next run.
-- `voice` installs the voice only when it was chosen, and removes it otherwise. It also runs again when the repo's
-  voice files change.
+- `voice` installs the voice only when it was chosen, and removes it otherwise. It also runs again when the voice
+  presets, models or vocabulary in `manifests/` change.
 - `files` runs again when anything under `bin/`, `pi-agent/` or `cartridges/` changes.
+- `packages` runs again when the package lists in `manifests/` change.
 - `lookup` checks first that its tools compile against libzim and Xapian, and installs those libraries when they
   are missing. It runs again until all of its tools are built, and whenever their sources change.
 - When voice is on, `verify` also runs `ency-voice selftest`.

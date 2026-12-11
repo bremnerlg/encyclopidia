@@ -33,7 +33,7 @@ def llama_dir():
 
 BOOKS = setting("LOOKUP_BOOKS", f"{HOME}/Documents/notes/Books")
 ZIMS, INDEX = f"{BOOKS}/kiwix", f"{BOOKS}/index"
-MODELS = os.environ.get("LOOKUP_MODELS", f"{HOME}/.local/share/llm-models/lookup")
+MODELS = setting("LOOKUP_MODELS", f"{HOME}/.local/share/llm-models/lookup")
 STATE = f"{HOME}/.local/state/lookup"
 RUN = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
 SOCK = f"{RUN}/lookupd.sock"

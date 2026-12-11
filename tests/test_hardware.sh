@@ -83,6 +83,8 @@ t_step_llama_records_backend_device_and_falls_back() { setup_cfg; laptop
 
 t_cfg_auto_resolves_per_machine() { setup_cfg; laptop
   for k in GPU GPU_VENDOR GPU_KIND BACKEND VRAM_MIB SLOT_core SLOT_abl; do kv_set "$ENCY_CONFIG" $k auto; done
+  # hw_snapshot probes once: later answers come from the snapshot, not from the devices
+  ( hw_snapshot; stub nvidia-smi 'exit 1'; eq "$(cfg GPU)" 0000:01:00.0; eq "$(cfg BACKEND)" cuda13 ) || return 1; fake_smi 01:00.0 4096 8.6 13
   eq "$(cfg GPU)" 0000:01:00.0; eq "$(cfg GPU_VENDOR)" nvidia; eq "$(cfg GPU_KIND)" nvidia; eq "$(cfg BACKEND)" cuda13
   eq "$(cfg VRAM_MIB)" 4096; eq "$(cfg SLOT_core)" qwen35-4b; eq "$(slot_model abl)" qwen35-4b-heretic; eq "$(cfg_auto OTHER)" auto
   rm -rf "$ENCY_ROOT/sys"; eq "$(cfg GPU)" cpu; eq "$(cfg BACKEND)" cpu; eq "$(cfg VRAM_MIB)" 0; eq "$(cfg GPU_KIND)" cpu

@@ -14,6 +14,7 @@ t_ui_radio_and_interactive() { ENCY_YES=1; eq "$(ui_radio p b a A b B)" b; ENCY_
   fails interactive; stub whiptail 'echo "$@" >"$TMP/w"; echo a >&2'; ui_mode() { echo whiptail; }
   eq "$(ui_radio p b a A b B 2>/dev/null)" a; has "$(cat "$TMP/w")" "--radiolist p 22 78 12 a A off b B on"; }
 t_ensure_tui_offers_whiptail() { fake_root debian; stub sudo 'echo "$@" >>"$TMP/sudo"'; hide whiptail
+  stub dpkg-query 'exit 1'; stub pacman 'shift; printf "%s\n" "$@"; exit 127'                 # nothing installed
   ensure_tui; [ ! -f "$TMP/sudo" ]                                       # nobody at a terminal: nothing asked
   interactive() { return 0; }; echo n | ensure_tui 2>/dev/null; [ ! -f "$TMP/sudo" ]
   echo y | ensure_tui 2>/dev/null; has "$(cat "$TMP/sudo")" "apt-get update"; has "$(cat "$TMP/sudo")" "apt-get install -y whiptail"

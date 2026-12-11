@@ -53,6 +53,7 @@ echo "$*" >>"${log}"
 case "$1" in
   listen) [ -n "\${VOICE_CONTEXT:-}" ] && cp "\$VOICE_CONTEXT" "${home}/context.seen"; cat "${heard}" ;;
   presets) printf 'robot\\tclassic\\ndalek\\tharsh\\n' ;;
+  say) [ ! -e "${home}/slow" ] || sleep 5 ;;
   status) echo stt=whisper ;;
 esac
 `);
@@ -101,13 +102,16 @@ test("'send it' sends the prompt box plus the dictation", async () => {
   assert.equal(editor, "");
 });
 
-test("a typed prompt, alt+s and Esc stop the voice", async () => {
+test("a typed prompt, alt+s and Esc stop the voice; with nothing playing nothing is stopped", async () => {
   const stops = () => calls().filter((c) => c === "stop").length;
-  let n = stops();
-  await emit("input", { source: "interactive", text: "next question" });
+  const speak = async () => { const k = said().length; await commands.get("say")!.handler("Hold on.", ctx); await until(() => said().length > k); };
+  writeFileSync(join(home, "slow"), "");                           // each sentence plays until stopped
+  let n = stops(); await speak(); await emit("input", { source: "interactive", text: "next question" });
   assert.equal(stops(), n + 1);
-  n = stops(); await shortcuts.get("alt+s")!(ctx); assert.equal(stops(), n + 1);
-  n = stops(); await emit("agent_settled", { aborted: true }); assert.equal(stops(), n + 1);
+  n = stops(); await speak(); await shortcuts.get("alt+s")!(ctx); assert.equal(stops(), n + 1);
+  n = stops(); await speak(); await emit("agent_settled", { aborted: true }); assert.equal(stops(), n + 1);
+  rmSync(join(home, "slow"));
+  n = stops(); await emit("input", { source: "interactive", text: "while quiet" }); assert.equal(stops(), n);
   n = stops(); await emit("input", { source: "extension", text: "from dictation" }); assert.equal(stops(), n);
 });
 

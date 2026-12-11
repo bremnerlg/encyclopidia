@@ -153,8 +153,8 @@ ask_voice() {
     speak "Spoken replies in a classic robot voice (espeak-ng)" off) || return 1
   if [ -z "${feats// /}" ]; then kv_set "$ENCY_CONFIG" VOICE no; return 0; fi
   kv_set "$ENCY_CONFIG" VOICE yes
-  kv_set "$ENCY_CONFIG" VOICE_DICTATION "$(case " $feats " in *" dictation "*) echo yes ;; *) echo no ;; esac)"
-  kv_set "$ENCY_CONFIG" VOICE_SPEAK "$(case " $feats " in *" speak "*) echo yes ;; *) echo no ;; esac)"
+  kv_set "$ENCY_CONFIG" VOICE_DICTATION "$(ticked "$feats" dictation && echo yes || echo no)"
+  kv_set "$ENCY_CONFIG" VOICE_SPEAK "$(ticked "$feats" speak && echo yes || echo no)"
   while IFS=$'\t' read -r name _ _ _ _ desc; do args+=("$name" "$desc" "$([ "$name" = robot ] && echo on || echo off)"); done \
     < <(grep -v '^#' "$ENCY_REPO/manifests/voices.tsv")
   presets=$(ui_checklist "Voices to install (/voice preset switches between them)" "${args[@]}") || return 1
@@ -171,7 +171,7 @@ ask_voice() {
     for file in "$ENCY_REPO"/manifests/voice-vocab/*.txt; do
       name=$(basename "$file" .txt); desc=$(sed -n '1s/^# *[^:]*: *//p' "$file")
       args+=("$name" "${desc:-$name} ($(grep -v '^#' "$file" | tr ',' '\n' | grep -c '[[:alpha:]]') terms)" \
-        "$(case " $(voice_domains) " in *" $name "*) echo on ;; *) echo off ;; esac)")
+        "$(ticked "$(voice_domains)" "$name" && echo on || echo off)")
     done
     kv_set "$ENCY_CONFIG" VOICE_DOMAINS "$(echo $(ui_checklist "Subjects you dictate about: their terms are spelled right first" "${args[@]}"))"
     args=()
@@ -188,7 +188,7 @@ ask_options() {
   local o
   o=$(ui_checklist "Options" \
     index "Build the search indexes now (Wikipedia can take hours; can run later)" off) || return 1
-  kv_set "$ENCY_CONFIG" LOOKUP_BUILD "$(case " $o " in *" index "*) echo yes ;; *) echo no ;; esac)"
+  kv_set "$ENCY_CONFIG" LOOKUP_BUILD "$(ticked "$o" index && echo yes || echo no)"
 }
 
 # answers_summary: what will be installed, for the last screen
@@ -267,21 +267,13 @@ kiwix_source() {
 # zim_found DIR: "source<TAB>newest archive" for each known source that already has a ZIM in DIR (two levels deep).
 # Matching is per lookup source, so a downloaded nopic/maxi/mini archive is reported once as that source.
 zim_found() {
-  local dir=${1:-} key _ prefix f
+  local dir=${1:-} key _ prefix f m="$ENCY_REPO/cartridges/lookup/sources.tsv"
   [ -n "$dir" ] && [ -d "$dir" ] || return 0
-  if [ -f "$ENCY_REPO/cartridges/lookup/sources.tsv" ]; then
-    while IFS=$'\t' read -r key _ prefix _; do
-      [ "$key" != bk ] && [ -n "$prefix" ] || continue
-      f=$(find -H "$dir" -maxdepth 2 -type f -name "$prefix*.zim" -printf '%f\t%p\n' 2>/dev/null | LC_ALL=C sort | tail -n1 | cut -f2-)
-      [ -n "$f" ] && printf '%s\t%s\n' "$key" "$f"
-    done < <(grep -v '^#' "$ENCY_REPO/cartridges/lookup/sources.tsv")
-  else
-    while IFS=$'\t' read -r key _ prefix _; do
-      [ -n "$prefix" ] || continue
-      f=$(find -H "$dir" -maxdepth 2 -type f -name "$prefix*.zim" -printf '%f\t%p\n' 2>/dev/null | LC_ALL=C sort | tail -n1 | cut -f2-)
-      [ -n "$f" ] && printf '%s\t%s\n' "$key" "$f"
-    done < <(grep -v '^#' "$ENCY_REPO/manifests/kiwix.tsv")
-  fi
+  [ -f "$m" ] || m="$ENCY_REPO/manifests/kiwix.tsv"                 # both: key, then the archive prefix in column 3
+  while IFS=$'\t' read -r key _ prefix _; do
+    [ "$key" != bk ] && [ -n "$prefix" ] || continue
+    f=$(newest_zim "$dir" "$prefix" 2); [ -z "$f" ] || printf '%s\t%s\n' "$key" "$f"
+  done < <(grep -v '^#' "$m")
   return 0
 }
 
@@ -311,12 +303,15 @@ guess_books_dir() {
   return 0
 }
 
+# book_files DIR: the PDF, EPUB and Markdown files under DIR (recursive), NUL-separated
+book_files() { find -H "$1" -xtype f \( -iname '*.pdf' -o -iname '*.epub' -o -iname '*.md' \) -print0 2>/dev/null; }
+
 # pick_books BOOKS_DIR SIDECAR: checklist of the PDF/EPUB/Markdown files under BOOKS_DIR (recursive). Chosen
 # absolute paths go to SIDECAR, one per line. Tags are numbers, so paths with spaces stay intact.
 pick_books() {
   local dir=$1 out=$2 f n=0 args=() tags t bytes size
   local -a files=()
-  mapfile -d '' -t files < <(find -H "$dir" -xtype f \( -iname '*.pdf' -o -iname '*.epub' -o -iname '*.md' \) -print0 2>/dev/null)
+  mapfile -d '' -t files < <(book_files "$dir")
   if [ ${#files[@]} -eq 0 ]; then
     warn "no PDF, EPUB or Markdown files in $dir"; return 0
   fi
@@ -402,7 +397,7 @@ stage_library() {
   else
     [ "$ENCY_DRY_RUN" = 1 ] || warn "no $sidecar; linking every book under $books"
     while IFS= read -r -d '' key; do chosen["$key"]=1; done \
-      < <(find "$books" -xtype f \( -iname '*.pdf' -o -iname '*.epub' -o -iname '*.md' \) -print0 2>/dev/null)
+      < <(book_files "$books")
   fi
 
   if [ ${#chosen[@]} -gt 0 ]; then

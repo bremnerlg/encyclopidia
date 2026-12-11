@@ -5,6 +5,8 @@ ENCY_LOG=${ENCY_LOG:-/dev/null}
 
 log()  { printf '%s\n' "$*" >&2; printf '%s %s\n' "$(date +%H:%M:%S)" "$*" >>"$ENCY_LOG" 2>/dev/null || true; }
 warn() { log "WARNING: $*"; }
+# ticked LIST WORD: WORD is one of the space-separated words in LIST (a checklist answer)
+ticked() { case " $1 " in *" $2 "*) return 0 ;; esac; return 1; }
 die()  { log "ERROR: $*"; exit 1; }
 
 # run CMD...: execute, or only print it in dry-run mode

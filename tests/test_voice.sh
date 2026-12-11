@@ -87,12 +87,9 @@ t_remove_voice_files_and_step_files_respect_voice_off() { setup_voice_cfg; step_
 t_step_voice_on_off_and_superwhisper() { setup_voice_cfg; kv_set "$ENCY_CONFIG" VOICE no; has "$(step_voice 2>&1)" "skipping voice"
   kv_set "$ENCY_CONFIG" VOICE yes; ENCY_DRY_RUN=1; out=$(step_voice 2>&1); has "$out" "git clone --depth 1 --branch $WHISPER_TAG"; has "$out" "-DBUILD_SHARED_LIBS=OFF"
   has "$out" "-DGGML_CUDA=OFF"; has "$out" "--target whisper-cli"; has "$out" "ggml-base.en-q8_0.bin"; has "$out" "ggml-silero-v6.2.0.bin"; has "$out" voices.tsv
-  has "$out" "extensions/voice"
-  # voice on, with superwhisper: extension, engine and presets installed, whisper.cpp not built, env written
-  # espeak-ng missing (voice turned on after the first install): the voice packages are installed
-  ENCY_DRY_RUN=0; kv_set "$ENCY_CONFIG" VOICE_STT superwhisper; hide espeak-ng; fake_root debian; stub sudo 'echo "$@" >>"$TMP/sudo"'
-  stub dpkg-query 'exit 1'; out=$(step_voice 2>&1); has "$out" "Superwhisper (whisper.cpp not built)"
-  has "$out" "installing espeak-ng sox libsox-fmt-all for the voice"; has "$(cat "$TMP/sudo")" "apt-get install -y espeak-ng sox libsox-fmt-all"
+  # voice on, with superwhisper: extension and engine (step_files) and presets installed, whisper.cpp not built, env written
+  ENCY_DRY_RUN=0; kv_set "$ENCY_CONFIG" VOICE_STT superwhisper; step_files 2>/dev/null; out=$(step_voice 2>&1)
+  has "$out" "Superwhisper (whisper.cpp not built)"
   [ -f "$HOME/.local/share/ency-voice/voices.tsv" ]; [ -f "$HOME/.local/share/ency-voice/vocab/chemistry.txt" ]
   [ -f "$HOME/.pi/agent/extensions/voice/index.ts" ]; [ -f "$HOME/.pi/agent/extensions/voice/speech-text.ts" ]; [ -x "$HOME/.local/bin/ency-voice" ]
   has "$(cat "$ENCY_ENV")" 'VOICE_STT="superwhisper"'

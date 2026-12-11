@@ -90,6 +90,7 @@ t_pick_books_writes_selection() {
   : >"$TMP/books/Pdfs/one.pdf"; : >"$TMP/books/Pdfs/two words.PDF"
   : >"$TMP/books/Epubs/three.epub"; : >"$TMP/books/sub/four.md"; : >"$TMP/books/cover.jpg"
   ln -s "$TMP/books/Pdfs/one.pdf" "$TMP/books/linked.pdf"
+  eq "$(book_files "$TMP/books" | tr '\0' '\n' | wc -l)" 5                                   # not the .jpg
   local sidecar="$TMP/answers.env.books"
   pick_books "$TMP/books" "$sidecar" 2>/dev/null
   eq "$(grep -c '^/' "$sidecar")" 5

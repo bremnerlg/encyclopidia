@@ -183,11 +183,16 @@ record() {
   rpid=$!; echo "$rpid" >"$STATE/rec.pid"
   wait "$rpid" || rc=$?
   rm -f "$STATE/rec.pid"
-  # 124 = reached --max, 130 = stopped with finish/stop: both normal
-  if [ ! -s "$wav" ] && [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && [ "$rc" -ne 130 ] && [ ! -f "$STATE/cancel" ]; then
-    err "recording failed (exit $rc): $(tail -n 2 "$log" | tr '\n' ' ')check the microphone"; return 3
-  fi
+  if [ ! -s "$wav" ] && rec_failed "$rc" "$log"; then return 3; fi
   return 0
+}
+
+# rec_failed RC LOG: the recorder failed (any exit but 0, 124 = reached --max, 130 = stopped with finish/stop, or
+# a cancel); says why
+rec_failed() {
+  case "$1" in 0|124|130) return 1 ;; esac
+  [ ! -f "$STATE/cancel" ] || return 1
+  err "recording failed (exit $1): $(tail -n 2 "$2" | tr '\n' ' ')check the microphone"
 }
 
 # ends_with_stop TEXT: the text ends with a stop phrase ("stop listening", "send it", ...)
@@ -198,24 +203,28 @@ ends_with_stop() {
 
 # size_of FILE: bytes, 0 when missing
 size_of() { stat -c %s "$1" 2>/dev/null || echo 0; }
+# a recording shorter than 0.3 s (16 kHz, 16-bit, after the 44-byte header) means nothing was said
+MIN_SPEECH=9644
 
 # listen_segments MAX WAIT MODE: record with sox, which closes a segment at each pause of VOICE_SEGMENT seconds and
 # goes on recording into the next. Each finished segment is transcribed while the speaker goes on, so when the
 # recording ends only the last, short segment is left. MODE says what ends it (see VOICE_STOP); finish, MAX seconds,
 # and WAIT seconds with nothing said always do. Prints the transcript.
 listen_segments() {
-  local max=$1 wait=$2 mode=$3 dir="$STATE/seg" k=1 cur next rpid rrc=0 text="" t heard=0 start gap="" log="$STATE/rec.err"
+  local max=$1 wait=$2 mode=$3 dir="$STATE/seg" k=1 cur next rpid rrc=0 text="" t heard=0 start gap="" sz
+  local log="$STATE/rec.err" wait_us hold_us
+  wait_us=$(usecs "$wait"); hold_us=$(usecs "$VOICE_PAUSE" "$VOICE_SEGMENT")
   rm -rf "$dir"; mkdir -p "$dir"
   timeout -s INT "$max" rec -q -c 1 -r 16000 -b 16 "$dir/s.wav" \
     silence 1 0.1 "$VOICE_LEVEL" 1 "$VOICE_SEGMENT" "$VOICE_LEVEL" : newfile : restart 2>"$log" &
-  rpid=$!; echo "$rpid" >"$STATE/rec.pid"; start=$(now)
+  rpid=$!; echo "$rpid" >"$STATE/rec.pid"; start=${EPOCHREALTIME//[!0-9]/}
   while :; do
-    cur="$dir/s$(printf %03d "$k").wav"; next="$dir/s$(printf %03d $((k + 1))).wav"
+    printf -v cur '%s/s%03d.wav' "$dir" "$k"; printf -v next '%s/s%03d.wav' "$dir" $((k + 1))
     if [ -e "$next" ] || ! kill -0 "$rpid" 2>/dev/null; then          # segment k is complete
-      gap=$(now)                                                         # the pause began VOICE_SEGMENT ago
+      gap=${EPOCHREALTIME//[!0-9]/}                                      # the pause began VOICE_SEGMENT ago
       [ ! -f "$STATE/cancel" ] || break
       if ! kill -0 "$rpid" 2>/dev/null; then rec_done; fi
-      if [ "$(size_of "$cur")" -ge 9644 ]; then                        # 0.3 s or more: something was said
+      if [ "$(size_of "$cur")" -ge "$MIN_SPEECH" ]; then
         t=$(VOICE_VAD="" transcribe "$cur") || { stop_rec; return 1; }   # sox already trimmed the silence
         [ -z "$t" ] || { text="${text:+$text }$t"; heard=1; }
         if [ "$mode" != key ] && [ -n "$t" ] && ends_with_stop "$t"; then break; fi
@@ -223,24 +232,24 @@ listen_segments() {
       kill -0 "$rpid" 2>/dev/null || break
       k=$((k + 1)); continue
     fi
-    if [ "$heard" = 0 ] && [ "$(size_of "$cur")" -le 44 ] && elapsed "$start" "$wait"; then break; fi
-    if [ "$mode" = pause ] && [ "$heard" = 1 ] && [ -n "$gap" ] && [ "$(size_of "$cur")" -le 44 ] \
-       && elapsed "$gap" "$(awk -v p="$VOICE_PAUSE" -v s="$VOICE_SEGMENT" 'BEGIN { print p - s }')"; then break; fi
+    sz=$(size_of "$cur")
+    if [ "$sz" -le 44 ]; then                                            # nothing in the current segment yet
+      if [ "$heard" = 0 ] && elapsed "$start" "$wait_us"; then break; fi
+      if [ "$mode" = pause ] && [ "$heard" = 1 ] && [ -n "$gap" ] && elapsed "$gap" "$hold_us"; then break; fi
+    fi
     sleep 0.05
   done
   stop_rec
-  if [ "$heard" = 0 ] && [ ! -s "$dir/s001.wav" ] && [ "$rrc" -ne 0 ] && [ "$rrc" -ne 124 ] && [ "$rrc" -ne 130 ] \
-     && [ ! -f "$STATE/cancel" ]; then
-    err "recording failed (exit $rrc): $(tail -n 2 "$log" | tr '\n' ' ')check the microphone"; return 3
-  fi
+  if [ "$heard" = 0 ] && [ ! -s "$dir/s001.wav" ] && rec_failed "$rrc" "$log"; then return 3; fi
   [ -z "$text" ] || printf '%s\n' "$text"
 }
 # helpers of listen_segments (they share its variables)
 rec_done() { [ -z "${rec_ended:-}" ] || return 0; rec_ended=1; wait "$rpid" 2>/dev/null || rrc=$?; rm -f "$STATE/rec.pid"; [ -f "$STATE/cancel" ] || beep stop >&2; }
 stop_rec() { kill -0 "$rpid" 2>/dev/null && kill -INT "$rpid" 2>/dev/null; rec_done; }
-now() { date +%s.%N; }
-# elapsed SINCE SECS: at least SECS seconds have passed since SINCE
-elapsed() { awk -v a="$1" -v b="$(now)" -v s="$2" 'BEGIN { exit !(b - a >= s) }'; }
+# usecs A [B]: A - B seconds, in whole microseconds
+usecs() { awk -v a="$1" -v b="${2:-0}" 'BEGIN { printf "%d\n", (a - b) * 1000000 }'; }
+# elapsed SINCE USECS: at least USECS microseconds have passed since SINCE, a ${EPOCHREALTIME//[!0-9]/} stamp
+elapsed() { [ $(( ${EPOCHREALTIME//[!0-9]/} - $1 )) -ge "$2" ]; }
 
 listen() {
   local max=120 wait=0 mode=$VOICE_STOP wav text rec_ended=
@@ -271,8 +280,7 @@ listen() {
   record "$wav" "$max" || return $?
   if [ -f "$STATE/cancel" ]; then rm -f "$STATE/cancel"; return 130; fi
   beep stop
-  # under 0.3 s of audio (16 kHz, 16-bit) means nothing was said
-  if [ ! -f "$wav" ] || [ "$(stat -c %s "$wav")" -lt 9644 ]; then return 0; fi
+  if [ "$(size_of "$wav")" -lt "$MIN_SPEECH" ]; then return 0; fi
   text=$(transcribe "$wav") || return $?
   printf '%s\n' "$text"
 }
@@ -284,7 +292,7 @@ kill_tree() { local c; for c in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$c";
 
 stop() {
   local p
-  if alive "$STATE/say.pid"; then p=$(cat "$STATE/say.pid"); rm -f "$STATE/say.pid"; kill_tree "$p"; fi
+  if alive "$STATE/say.pid"; then p=$(cat "$STATE/say.pid"); kill_tree "$p"; fi
   rm -f "$STATE/say.pid"
   if alive "$STATE/rec.pid"; then touch "$STATE/cancel"; kill -INT "$(cat "$STATE/rec.pid")" 2>/dev/null || true; fi
   return 0

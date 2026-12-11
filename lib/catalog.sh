@@ -4,9 +4,8 @@
 
 cat_rows() { grep -v '^#' "$ENCY_REPO/manifests/models.tsv" | awk -F'\t' 'NF >= 10'; }
 
-# cat_field ID COLUMN(1-based). awk reads to the end: exiting early would kill the grep feeding it (SIGPIPE),
-# which pipefail reports as a failure.
-cat_field() { cat_rows | awk -F'\t' -v id="$1" -v c="$2" '$1 == id && !done { print $c; done = 1 }'; }
+# cat_field ID COLUMN(1-based)
+cat_field() { awk -F'\t' -v id="$1" -v c="$2" '!/^#/ && NF >= 10 && $1 == id { print $c; exit }' "$ENCY_REPO/manifests/models.tsv"; }
 
 # fit SIZE_MIB MIN_VRAM_MIB VRAM_MIB RAM_MIB -> gpu | partial | cpu | no
 fit() {

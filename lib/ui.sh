@@ -81,7 +81,5 @@ ensure_tui() {
   fam=$(os_family); cmd=$(pkg_cmd "$fam") || return 0
   case "$fam" in debian) pkg=whiptail ;; arch) pkg=libnewt ;; *) pkg=newt ;; esac
   ui_yesno "The setup screens need whiptail. Install it now (sudo $cmd $pkg)? No = plain questions" y || return 0
-  if [ "$fam" = debian ]; then run sudo apt-get update || return 0; fi
-  # shellcheck disable=SC2086
-  run sudo $cmd $pkg || warn "whiptail was not installed; using plain questions"
+  pkg_ensure "the setup screens" "$pkg" || warn "whiptail was not installed; using plain questions"
 }
