@@ -43,8 +43,15 @@ pkg_prepare() {
   esac
 }
 
-# pkg_list FAMILY [MANIFEST]: packages for that family from manifests/packages.tsv (or MANIFEST, e.g. voice-packages.tsv)
-pkg_list() { awk -F'\t' -v f="$1" '$1 == f { print $2 }' "$ENCY_REPO/manifests/${2:-packages.tsv}"; }
+# pkg_list FAMILY [MANIFEST]: packages for that family from manifests/packages.tsv (or MANIFEST, e.g. voice-packages.tsv).
+# On RHEL, Rocky, AlmaLinux and CentOS Stream an "el" row wins when the manifest has one: they lack some packages.
+pkg_list() {
+  local m="$ENCY_REPO/manifests/${2:-packages.tsv}" key=$1
+  case "$1 $(os_id | awk '{ print $1 }')" in
+    "fedora rhel"|"fedora rocky"|"fedora almalinux"|"fedora centos") grep -q '^el	' "$m" && key=el ;;
+  esac
+  awk -F'\t' -v f="$key" '$1 == f { print $2 }' "$m"
+}
 
 # pkg_missing FAMILY PKG...: the packages that are not installed, one per line (all of them for an unknown family)
 pkg_missing() {
@@ -66,7 +73,7 @@ pkg_ensure() {
   missing=$(pkg_missing "$fam" "$@" | paste -sd' ' -)
   [ -n "$missing" ] || return 0
   cmd=$(pkg_cmd "$fam") || die "unknown distro: install $missing by hand ($what needs them), then re-run the installer"
-  [ "$(id -u)" != 0 ] || su=
+  [ "${ENCY_UID:-$(id -u)}" != 0 ] || su=
   if [ -n "$su" ] && [ "${ENCY_DRY_RUN:-0}" != 1 ] && [ ! -t 0 ] && ! sudo -n true 2>/dev/null; then
     die "$what needs $missing: run the installer in a terminal so sudo can ask for your password"
   fi

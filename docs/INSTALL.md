@@ -71,6 +71,10 @@ It uses sudo, which asks for your password once, so run it in a terminal. When e
 runs no sudo at all. As root it calls the package manager directly. On a distribution it does not know, it warns
 and goes on; install the packages from those lists yourself.
 
+RHEL, Rocky, AlmaLinux and CentOS Stream do not package libzim, even in EPEL (`packages.tsv` gives them their own
+`el` row without it). There the install finishes without the lookup tools and says so; installing libzim 9 from
+https://github.com/openzim/libzim and re-running the installer adds them.
+
 Books are only linked, never copied or modified; a book that disappears simply drops out of the next index build.
 
 ## GPU drivers

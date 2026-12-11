@@ -29,4 +29,12 @@ t_pkg_ensure_installs_only_what_is_missing() { fake_root arch; stub sudo 'echo "
   : >"$TMP/sudo"; pkg_ensure "the voice" espeak-ng 2>/dev/null; eq "$(cat "$TMP/sudo")" ""
   # no terminal and no cached sudo password: stop with the reason instead of failing inside sudo
   stub sudo 'exit 1'; fails pkg_ensure "the voice" sox
-  stub sudo 'echo "$@" >>"$TMP/sudo"'; fake_root nixos; fails pkg_ensure "the voice" sox; }
+  # as root: the package manager runs directly, without sudo
+  stub sudo 'echo "$@" >>"$TMP/sudo"'; : >"$TMP/sudo"; stub pacman 'echo "$@" >>"$TMP/pm"; [ "$1" != -T ] || echo sox; exit 0'
+  ENCY_UID=0 pkg_ensure "the voice" sox 2>/dev/null; eq "$(cat "$TMP/sudo")" ""; has "$(cat "$TMP/pm")" "-S --needed --noconfirm sox"
+  fake_root nixos; fails pkg_ensure "the voice" sox; }
+t_pkg_list_uses_the_el_row_on_rhel_likes() {
+  fake_root fedora; has "$(pkg_list fedora)" libzim-devel
+  fake_root rocky "rhel centos fedora"; case "$(pkg_list fedora)" in *libzim*) echo "libzim on Rocky"; return 1 ;; esac
+  has "$(pkg_list fedora)" xapian-core-devel; eq "$(pkg_list fedora voice-packages.tsv)" "espeak-ng sox"   # no el row: the family's
+  eq "$(lookup_lib_packages fedora)" xapian-core-devel; }

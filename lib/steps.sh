@@ -377,8 +377,13 @@ step_lookup() {
     libs=$(lookup_lib_packages "$(os_family)")
     # shellcheck disable=SC2086
     pkg_ensure "the lookup tools" $libs || return 1
-    [ "$ENCY_DRY_RUN" = 1 ] || lookup_libs_ok \
-      || die "the lookup tools cannot compile against libzim and Xapian: install their development packages${libs:+ ($libs)} and a C++17 compiler, then re-run the installer"
+    if [ "$ENCY_DRY_RUN" != 1 ] && ! lookup_libs_ok; then
+      case "$libs" in
+        *zim*) die "the lookup tools cannot compile against libzim and Xapian: install their development packages ($libs) and a C++17 compiler, then re-run the installer" ;;
+        *) warn "the lookup needs libzim 9, which this distribution does not package: install it from https://github.com/openzim/libzim and re-run the installer (everything else works without it)"
+           return 0 ;;
+      esac
+    fi
   fi
   # install_all calls steps as `step_X || die`, which disables set -e inside the function;
   # check the build result explicitly or a missing libzim/xapian goes unnoticed.

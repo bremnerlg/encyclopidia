@@ -62,7 +62,10 @@ t_lookup_rebuilds_missing_tools_and_installs_the_libraries() { setup_cfg; local 
   stub g++ 'exit 1'; fake_root arch; stub pacman 'shift; printf "%s\n" "$@"; exit 127'; stub sudo 'echo "$@" >>"$TMP/sudo"'
   local out; out=$( (step_lookup) 2>&1) && return 1
   has "$(cat "$TMP/sudo")" "pacman -S --needed --noconfirm libzim xapian-core"; has "$out" "cannot compile against libzim and Xapian"
-  ENCY_DRY_RUN=1; has "$(step_lookup 2>&1)" "[dry-run] sudo pacman -S --needed --noconfirm libzim xapian-core"; }
+  ENCY_DRY_RUN=1; has "$(step_lookup 2>&1)" "[dry-run] sudo pacman -S --needed --noconfirm libzim xapian-core"
+  # a distribution with no libzim package (Rocky): a warning, and the rest of the install goes on
+  ENCY_DRY_RUN=0; fake_root rocky "rhel centos fedora"; stub rpm 'exit 0'; out=$(step_lookup 2>&1) || { echo "$out"; return 1; }
+  has "$out" "does not package"; }
 
 t_lookup_report_names_sources_and_missing_wikipedia() { setup_cfg; local out z="$TMP/data/kiwix"
   out=$(set -e; lookup_report 2>&1; echo finished); has "$out" finished; has "$out" "lookupd is missing"; has "$out" "no Wikipedia archive in $z"
